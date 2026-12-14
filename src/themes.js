@@ -1,175 +1,179 @@
-// Shared Ostendo-inspired color themes (10 tile themes, 2 comment themes) and annotation presets.
+// Exact Ostendo 10 color themes (2 base themes: Dark/Light × 5 color accents: Neutral, Blue, Red, Green, Pink),
+// 2 comment themes, 4 drawing brush colors × 3 sizes, and export resolution presets (S/M/L).
 (() => {
+  const BASE_THEMES = ['dark', 'light'];
+
+  const ACCENT_OPTIONS = [
+    { id: 'neutral', nameDark: 'Black', nameLight: 'White', dotDark: '#141414', dotLight: '#f5f5f5' },
+    { id: 'blue', nameDark: 'Blue', nameLight: 'Blue', dotDark: '#2a4d8f', dotLight: '#3b6cb7' },
+    { id: 'red', nameDark: 'Red', nameLight: 'Red', dotDark: '#a63434', dotLight: '#d15a5a' },
+    { id: 'green', nameDark: 'Green', nameLight: 'Green', dotDark: '#2c8a3e', dotLight: '#59c96c' },
+    { id: 'pink', nameDark: 'Pink', nameLight: 'Pink', dotDark: '#a83c8c', dotLight: '#d96cc1' },
+  ];
+
   const TILE_THEMES = [
+    // Dark base themes (5)
     {
-      id: 'dark',
-      name: 'Dark',
-      swatch: ['#232730', '#111318'],
-      backdrop: ['#20242c', '#0e1015'],
-      backdropAngle: 135,
-      cardBg: '#121316',
-      cardBorder: 'rgba(255, 255, 255, 0.10)',
-      titleColor: '#f8fafc',
-      metaColor: '#9ca3af',
-      channelColor: '#d1d5db',
-      durationBg: 'rgba(10, 10, 14, 0.86)',
-      durationColor: '#ffffff',
-      shadowColor: 'rgba(0, 0, 0, 0.55)',
-      dividerColor: 'rgba(255, 255, 255, 0.08)',
+      id: 'dark-neutral',
+      base: 'dark',
+      accent: 'neutral',
+      name: 'Dark – Black',
+      swatch: ['#262626', '#141414'],
+      cardBg: 'rgb(20, 20, 20)',
+      pillBg: 'rgba(48, 48, 48, 0.5)',
+      cardBorder: 'rgba(255, 255, 255, 0.12)',
+      titleColor: 'rgb(255, 255, 255)',
+      metaColor: 'rgb(205, 205, 205)',
+      durationBg: 'rgba(0, 0, 0, 0.6)',
+      durationColor: 'rgb(255, 255, 255)',
+      dividerColor: 'rgba(255, 255, 255, 0.10)',
       isLight: false,
     },
     {
-      id: 'light',
-      name: 'Light',
-      swatch: ['#eef2f7', '#d9e2ec'],
-      backdrop: ['#eef2f8', '#d5dfec'],
-      backdropAngle: 135,
-      cardBg: '#ffffff',
-      cardBorder: 'rgba(15, 23, 42, 0.08)',
-      titleColor: '#0f172a',
-      metaColor: '#64748b',
-      channelColor: '#334155',
-      durationBg: 'rgba(15, 23, 42, 0.84)',
-      durationColor: '#ffffff',
-      shadowColor: 'rgba(15, 23, 42, 0.16)',
-      dividerColor: 'rgba(15, 23, 42, 0.08)',
+      id: 'dark-blue',
+      base: 'dark',
+      accent: 'blue',
+      name: 'Dark – Blue',
+      swatch: ['#273469', '#141432'],
+      cardBg: 'rgb(20, 20, 50)',
+      pillBg: 'rgba(38, 47, 74, 0.5)',
+      cardBorder: 'rgba(161, 170, 206, 0.18)',
+      titleColor: 'rgb(255, 255, 255)',
+      metaColor: 'rgb(161, 170, 206)',
+      durationBg: 'rgba(0, 0, 50, 0.6)',
+      durationColor: 'rgb(255, 255, 255)',
+      dividerColor: 'rgba(161, 170, 206, 0.15)',
+      isLight: false,
+    },
+    {
+      id: 'dark-red',
+      base: 'dark',
+      accent: 'red',
+      name: 'Dark – Red',
+      swatch: ['#6e2626', '#321414'],
+      cardBg: 'rgb(50, 20, 20)',
+      pillBg: 'rgba(74, 38, 38, 0.5)',
+      cardBorder: 'rgba(187, 99, 99, 0.22)',
+      titleColor: 'rgb(255, 227, 227)',
+      metaColor: 'rgb(187, 99, 99)',
+      durationBg: 'rgba(50, 0, 0, 0.6)',
+      durationColor: 'rgb(255, 227, 227)',
+      dividerColor: 'rgba(187, 99, 99, 0.18)',
+      isLight: false,
+    },
+    {
+      id: 'dark-green',
+      base: 'dark',
+      accent: 'green',
+      name: 'Dark – Green',
+      swatch: ['#286428', '#143214'],
+      cardBg: 'rgb(20, 50, 20)',
+      pillBg: 'rgba(46, 74, 38, 0.5)',
+      cardBorder: 'rgba(95, 189, 101, 0.22)',
+      titleColor: 'rgb(204, 255, 197)',
+      metaColor: 'rgb(95, 189, 101)',
+      durationBg: 'rgba(0, 50, 0, 0.6)',
+      durationColor: 'rgb(204, 255, 197)',
+      dividerColor: 'rgba(95, 189, 101, 0.18)',
+      isLight: false,
+    },
+    {
+      id: 'dark-pink',
+      base: 'dark',
+      accent: 'pink',
+      name: 'Dark – Pink',
+      swatch: ['#69265f', '#321430'],
+      cardBg: 'rgb(50, 20, 48)',
+      pillBg: 'rgba(74, 38, 67, 0.5)',
+      cardBorder: 'rgba(196, 93, 170, 0.22)',
+      titleColor: 'rgb(255, 197, 232)',
+      metaColor: 'rgb(196, 93, 170)',
+      durationBg: 'rgba(50, 0, 40, 0.6)',
+      durationColor: 'rgb(255, 197, 232)',
+      dividerColor: 'rgba(196, 93, 170, 0.18)',
+      isLight: false,
+    },
+
+    // Light base themes (5)
+    {
+      id: 'light-neutral',
+      base: 'light',
+      accent: 'neutral',
+      name: 'Light – White',
+      swatch: ['#ffffff', '#e5e5e5'],
+      cardBg: 'rgb(245, 245, 245)',
+      pillBg: 'rgba(192, 192, 192, 0.5)',
+      cardBorder: 'rgba(0, 0, 0, 0.10)',
+      titleColor: 'rgb(0, 0, 0)',
+      metaColor: 'rgb(77, 77, 77)',
+      durationBg: 'rgba(255, 255, 255, 0.6)',
+      durationColor: 'rgb(0, 0, 0)',
+      dividerColor: 'rgba(0, 0, 0, 0.09)',
       isLight: true,
     },
     {
-      id: 'midnight',
-      name: 'Midnight',
-      swatch: ['#312e81', '#0f172a'],
-      backdrop: ['#1e3a8a', '#0f172a'],
-      backdropAngle: 135,
-      cardBg: '#0f1526',
-      cardBorder: 'rgba(148, 163, 184, 0.18)',
-      titleColor: '#f1f5f9',
-      metaColor: '#94a3b8',
-      channelColor: '#cbd5e1',
-      durationBg: 'rgba(15, 23, 42, 0.88)',
-      durationColor: '#ffffff',
-      shadowColor: 'rgba(2, 6, 23, 0.62)',
-      dividerColor: 'rgba(148, 163, 184, 0.12)',
-      isLight: false,
-    },
-    {
-      id: 'crimson',
-      name: 'Crimson',
-      swatch: ['#ef4444', '#7f1d1d'],
-      backdrop: ['#dc2626', '#450a0a'],
-      backdropAngle: 135,
-      cardBg: '#181014',
-      cardBorder: 'rgba(252, 165, 165, 0.16)',
-      titleColor: '#fff1f2',
-      metaColor: '#fca5a5',
-      channelColor: '#fecdd3',
-      durationBg: 'rgba(24, 16, 20, 0.88)',
-      durationColor: '#ffffff',
-      shadowColor: 'rgba(69, 10, 10, 0.62)',
-      dividerColor: 'rgba(252, 165, 165, 0.12)',
-      isLight: false,
-    },
-    {
-      id: 'sunset',
-      name: 'Sunset',
-      swatch: ['#fb7185', '#f59e0b'],
-      backdrop: ['#f43f5e', '#f59e0b'],
-      backdropAngle: 135,
-      cardBg: '#1a1216',
-      cardBorder: 'rgba(255, 237, 213, 0.18)',
-      titleColor: '#fff7ed',
-      metaColor: '#fdba74',
-      channelColor: '#fed7aa',
-      durationBg: 'rgba(26, 18, 22, 0.88)',
-      durationColor: '#ffffff',
-      shadowColor: 'rgba(124, 45, 18, 0.45)',
-      dividerColor: 'rgba(255, 237, 213, 0.12)',
-      isLight: false,
-    },
-    {
-      id: 'ocean',
-      name: 'Ocean',
-      swatch: ['#06b6d4', '#1d4ed8'],
-      backdrop: ['#06b6d4', '#1e40af'],
-      backdropAngle: 135,
-      cardBg: '#0c1824',
-      cardBorder: 'rgba(165, 243, 252, 0.18)',
-      titleColor: '#ecfeff',
-      metaColor: '#67e8f9',
-      channelColor: '#bae6fd',
-      durationBg: 'rgba(12, 24, 36, 0.88)',
-      durationColor: '#ffffff',
-      shadowColor: 'rgba(8, 47, 73, 0.55)',
-      dividerColor: 'rgba(165, 243, 252, 0.12)',
-      isLight: false,
-    },
-    {
-      id: 'emerald',
-      name: 'Emerald',
-      swatch: ['#10b981', '#064e3b'],
-      backdrop: ['#10b981', '#065f46'],
-      backdropAngle: 135,
-      cardBg: '#0d1a16',
-      cardBorder: 'rgba(167, 243, 208, 0.18)',
-      titleColor: '#ecfdf5',
-      metaColor: '#6ee7b7',
-      channelColor: '#a7f3d0',
-      durationBg: 'rgba(13, 26, 22, 0.88)',
-      durationColor: '#ffffff',
-      shadowColor: 'rgba(6, 78, 59, 0.52)',
-      dividerColor: 'rgba(167, 243, 208, 0.12)',
-      isLight: false,
-    },
-    {
-      id: 'violet',
-      name: 'Violet',
-      swatch: ['#a855f7', '#4338ca'],
-      backdrop: ['#9333ea', '#312e81'],
-      backdropAngle: 135,
-      cardBg: '#161124',
-      cardBorder: 'rgba(216, 180, 254, 0.18)',
-      titleColor: '#faf5ff',
-      metaColor: '#c4b5fd',
-      channelColor: '#ddd6fe',
-      durationBg: 'rgba(22, 17, 36, 0.88)',
-      durationColor: '#ffffff',
-      shadowColor: 'rgba(49, 46, 129, 0.56)',
-      dividerColor: 'rgba(216, 180, 254, 0.12)',
-      isLight: false,
-    },
-    {
-      id: 'rose',
-      name: 'Rose',
-      swatch: ['#f472b6', '#be185d'],
-      backdrop: ['#f472b6', '#9d174d'],
-      backdropAngle: 135,
-      cardBg: '#ffffff',
-      cardBorder: 'rgba(157, 23, 77, 0.10)',
-      titleColor: '#1f1219',
-      metaColor: '#831843',
-      channelColor: '#4c1d3d',
-      durationBg: 'rgba(31, 18, 25, 0.85)',
-      durationColor: '#ffffff',
-      shadowColor: 'rgba(131, 24, 67, 0.28)',
-      dividerColor: 'rgba(157, 23, 77, 0.10)',
+      id: 'light-blue',
+      base: 'light',
+      accent: 'blue',
+      name: 'Light – Blue',
+      swatch: ['#d9e3fb', '#a5c0ea'],
+      cardBg: 'rgb(217, 227, 251)',
+      pillBg: 'rgba(165, 192, 234, 0.5)',
+      cardBorder: 'rgba(64, 99, 151, 0.18)',
+      titleColor: 'rgb(10, 42, 85)',
+      metaColor: 'rgb(64, 99, 151)',
+      durationBg: 'rgba(217, 227, 251, 0.6)',
+      durationColor: 'rgb(10, 42, 85)',
+      dividerColor: 'rgba(64, 99, 151, 0.14)',
       isLight: true,
     },
     {
-      id: 'gold',
-      name: 'Gold',
-      swatch: ['#fbbf24', '#92400e'],
-      backdrop: ['#f59e0b', '#78350f'],
-      backdropAngle: 135,
-      cardBg: '#171410',
-      cardBorder: 'rgba(253, 230, 138, 0.20)',
-      titleColor: '#fffbeb',
-      metaColor: '#fcd34d',
-      channelColor: '#fde68a',
-      durationBg: 'rgba(23, 20, 16, 0.88)',
-      durationColor: '#ffffff',
-      shadowColor: 'rgba(120, 53, 15, 0.55)',
-      dividerColor: 'rgba(253, 230, 138, 0.12)',
-      isLight: false,
+      id: 'light-red',
+      base: 'light',
+      accent: 'red',
+      name: 'Light – Red',
+      swatch: ['#fbd9d9', '#eaa5a5'],
+      cardBg: 'rgb(251, 217, 217)',
+      pillBg: 'rgba(234, 165, 165, 0.5)',
+      cardBorder: 'rgba(151, 64, 64, 0.18)',
+      titleColor: 'rgb(85, 10, 10)',
+      metaColor: 'rgb(151, 64, 64)',
+      durationBg: 'rgba(251, 217, 217, 0.6)',
+      durationColor: 'rgb(85, 10, 10)',
+      dividerColor: 'rgba(151, 64, 64, 0.14)',
+      isLight: true,
+    },
+    {
+      id: 'light-green',
+      base: 'light',
+      accent: 'green',
+      name: 'Light – Green',
+      swatch: ['#ddfbd9', '#b1eaa5'],
+      cardBg: 'rgb(221, 251, 217)',
+      pillBg: 'rgba(177, 234, 165, 0.5)',
+      cardBorder: 'rgba(64, 151, 74, 0.22)',
+      titleColor: 'rgb(51, 85, 10)',
+      metaColor: 'rgb(64, 151, 74)',
+      durationBg: 'rgba(221, 251, 217, 0.6)',
+      durationColor: 'rgb(51, 85, 10)',
+      dividerColor: 'rgba(64, 151, 74, 0.16)',
+      isLight: true,
+    },
+    {
+      id: 'light-pink',
+      base: 'light',
+      accent: 'pink',
+      name: 'Light – Pink',
+      swatch: ['#fbd9f4', '#eaa5d9'],
+      cardBg: 'rgb(251, 217, 244)',
+      pillBg: 'rgba(234, 165, 217, 0.5)',
+      cardBorder: 'rgba(172, 75, 148, 0.18)',
+      titleColor: 'rgb(121, 31, 103)',
+      metaColor: 'rgb(172, 75, 148)',
+      durationBg: 'rgba(251, 217, 244, 0.6)',
+      durationColor: 'rgb(121, 31, 103)',
+      dividerColor: 'rgba(172, 75, 148, 0.14)',
+      isLight: true,
     },
   ];
 
@@ -177,32 +181,28 @@
     dark: {
       id: 'dark',
       name: 'Dark',
-      backdrop: ['#1f2430', '#0e1015'],
-      cardBg: '#14161a',
-      headerBg: '#1c1f26',
-      cardBorder: 'rgba(255, 255, 255, 0.10)',
-      titleColor: '#f8fafc',
-      authorColor: '#f8fafc',
-      textColor: '#e5e7eb',
-      metaColor: '#9ca3af',
-      replyBg: 'rgba(255, 255, 255, 0.04)',
-      replyBorder: 'rgba(255, 255, 255, 0.12)',
-      shadowColor: 'rgba(0, 0, 0, 0.52)',
+      cardBg: 'rgb(20, 20, 20)',
+      pillBg: 'rgba(48, 48, 48, 0.55)',
+      cardBorder: 'rgba(255, 255, 255, 0.12)',
+      titleColor: 'rgb(255, 255, 255)',
+      authorColor: 'rgb(170, 170, 170)',
+      textColor: 'rgb(245, 245, 245)',
+      metaColor: 'rgb(180, 180, 180)',
+      dividerColor: 'rgba(255, 255, 255, 0.10)',
+      isLight: false,
     },
     light: {
       id: 'light',
       name: 'Light',
-      backdrop: ['#eef2f8', '#d5dfec'],
-      cardBg: '#ffffff',
-      headerBg: '#f8fafc',
-      cardBorder: 'rgba(15, 23, 42, 0.09)',
-      titleColor: '#0f172a',
-      authorColor: '#0f172a',
-      textColor: '#1e293b',
-      metaColor: '#64748b',
-      replyBg: '#f8fafc',
-      replyBorder: 'rgba(15, 23, 42, 0.12)',
-      shadowColor: 'rgba(15, 23, 42, 0.16)',
+      cardBg: 'rgb(245, 245, 245)',
+      pillBg: 'rgba(192, 192, 192, 0.5)',
+      cardBorder: 'rgba(0, 0, 0, 0.10)',
+      titleColor: 'rgb(0, 0, 0)',
+      authorColor: 'rgb(96, 96, 96)',
+      textColor: 'rgb(15, 15, 15)',
+      metaColor: 'rgb(77, 77, 77)',
+      dividerColor: 'rgba(0, 0, 0, 0.09)',
+      isLight: true,
     },
   };
 
@@ -215,22 +215,32 @@
   ];
 
   const BRUSH_SIZES = [
-    { id: 'sm', name: 'Thin', px: 4 },
-    { id: 'md', name: 'Medium', px: 9 },
-    { id: 'lg', name: 'Thick', px: 16 },
+    { id: 'sm', name: 'S', px: 4 },
+    { id: 'md', name: 'M', px: 9 },
+    { id: 'lg', name: 'L', px: 16 },
   ];
 
+  // Ostendo export resolution presets (S | M | L) controlling output pixel scale.
+  const EXPORT_RESOLUTIONS = {
+    S: { id: 'S', label: 'S', scale: 1.5 }, // ~750px wide tile PNG
+    M: { id: 'M', label: 'M', scale: 2.2 }, // ~1100px wide tile PNG
+    L: { id: 'L', label: 'L', scale: 3.0 }, // ~1500px wide tile PNG
+  };
+
   const DEFAULT_SETTINGS = {
-    variant: 'full',          // 'full' | 'slim' | 'raw'
-    themeId: 'dark',          // one of TILE_THEMES[*].id
-    showDuration: true,       // show video length pill on thumbnail
-    metaMode: 'both',         // 'views' | 'age' | 'both'
-    showOutlier: true,        // show outlier indicator on final card
-    outlierStyle: 'detailed', // 'compact' (4.2x) | 'detailed' (4.2x • 180K med)
-    commentTheme: 'dark',     // 'dark' | 'light'
-    showReply: true,          // show 1st reply in comment card when present
-    showCommentVideoHeader: true,
-    showFeedBadges: false,    // optional inline outlier badges while browsing YouTube
+    variant: 'full',            // 'full' | 'slim' | 'raw'
+    themeBase: 'dark',          // 'dark' | 'light'
+    themeAccent: 'neutral',     // 'neutral' | 'blue' | 'red' | 'green' | 'pink'
+    themeId: 'dark-neutral',    // derived `${themeBase}-${themeAccent}`
+    showDuration: true,         // show video length pill on thumbnail
+    metaMode: 'views',          // 'views' | 'age' | 'none'
+    showOutlier: true,          // show outlier indicator on final card
+    outlierStyle: 'compact',    // 'compact' (4.2x) | 'detailed' (4.2x • 180K med)
+    commentTheme: 'dark',       // 'dark' | 'light'
+    showReply: true,            // show 1st reply in comment card when present
+    dismissAfterExport: false,  // Ostendo "Dismiss After Save / Copy" switch
+    exportResolution: 'M',      // 'S' | 'M' | 'L'
+    showFeedBadges: false,      // optional inline outlier badges while browsing YouTube
     shortcut: {
       ctrlKey: true,
       altKey: false,
@@ -241,22 +251,44 @@
     },
   };
 
-  function getTileTheme(id) {
-    return TILE_THEMES.find((t) => t.id === id) || TILE_THEMES[0];
+  function resolveThemeId(base, accent) {
+    const b = base === 'light' ? 'light' : 'dark';
+    const a = ACCENT_OPTIONS.some((x) => x.id === accent) ? accent : 'neutral';
+    return `${b}-${a}`;
+  }
+
+  function getTileTheme(idOrBase, maybeAccent) {
+    if (maybeAccent) {
+      const resolved = resolveThemeId(idOrBase, maybeAccent);
+      return TILE_THEMES.find((t) => t.id === resolved) || TILE_THEMES[0];
+    }
+    // Support legacy ids gracefully
+    if (idOrBase === 'dark') return TILE_THEMES[0];
+    if (idOrBase === 'light') return TILE_THEMES[5];
+    return TILE_THEMES.find((t) => t.id === idOrBase) || TILE_THEMES[0];
   }
 
   function getCommentTheme(id) {
     return COMMENT_THEMES[id] || COMMENT_THEMES.dark;
   }
 
+  function getExportScale(resId) {
+    return (EXPORT_RESOLUTIONS[resId] || EXPORT_RESOLUTIONS.M).scale;
+  }
+
   const api = {
+    BASE_THEMES,
+    ACCENT_OPTIONS,
     TILE_THEMES,
     COMMENT_THEMES,
     BRUSH_COLORS,
     BRUSH_SIZES,
+    EXPORT_RESOLUTIONS,
     DEFAULT_SETTINGS,
+    resolveThemeId,
     getTileTheme,
     getCommentTheme,
+    getExportScale,
   };
 
   globalThis.OstendoThemes = api;

@@ -1,8 +1,13 @@
-// High-DPI HTML5 Canvas renderer for Ostendo-style YouTube Thumbnail Tiles (Full, Slim, Raw),
-// Comment Cards (Light/Dark + optional 1 reply), and Annotated Video Screenshots,
-// with integrated Outlier Tracker performance indicators.
+// Exact Ostendo-style HTML5 Canvas card renderer:
+// - Full Tile (vertical, ~1.18:1, transparent rounded corners, ambient thumbnail glow,
+//   16:9 rounded thumbnail, frosted duration pill, Roboto Medium 2-line title,
+//   rounded bottom metadata pill with Channel Name + Verified checkmark + Highlight metric + Outlier Indicator)
+// - Slim Tile (horizontal, ~4.2:1, left 35.5% 16:9 thumbnail, right 2-line title + rounded metadata pill + Outlier Indicator)
+// - Raw Thumbnail (pure highest-res thumbnail)
+// - Comment Card (embedded Slim Tile video header + hairline divider + circular avatar + @handle + comment + indented 1st reply)
+// - Video Frame Screenshot (rounded dark frame + smooth freehand annotations)
 (() => {
-  const FONT_FAMILY = 'Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif';
+  const FONT_FAMILY = 'Roboto, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif';
 
   function loadImage(src) {
     return new Promise((resolve) => {
@@ -49,9 +54,42 @@
       }
       ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
     } else {
-      ctx.fillStyle = '#1f2430';
+      ctx.fillStyle = '#242424';
       ctx.fillRect(x, y, w, h);
     }
+    ctx.restore();
+  }
+
+  // Replicates Ostendo's ambient thumbnail glow overlay:
+  // blurred + oversaturated thumbnail faded vertically from 0.28 alpha at top to 0 at bottom.
+  function drawAmbientGlow(ctx, thumbImg, cardW, cardH, cardRadius) {
+    if (!thumbImg || !thumbImg.naturalWidth) return;
+    const off = document.createElement('canvas');
+    off.width = Math.max(1, Math.round(cardW));
+    off.height = Math.max(1, Math.round(cardH));
+    const octx = off.getContext('2d');
+
+    octx.save();
+    octx.filter = 'blur(36px) brightness(0.85) saturate(3.6)';
+    const scale = 1.45;
+    const dw = cardW * scale;
+    const dh = cardH * scale;
+    octx.drawImage(thumbImg, (cardW - dw) / 2, (cardH - dh) / 2 - cardH * 0.1, dw, dh);
+    octx.restore();
+
+    // Vertical fade mask matching Ostendo's linear-gradient(rgba(0,0,0,0.3), rgba(0,0,0,0))
+    octx.globalCompositeOperation = 'destination-in';
+    const maskGrad = octx.createLinearGradient(0, 0, 0, cardH);
+    maskGrad.addColorStop(0, 'rgba(0, 0, 0, 0.30)');
+    maskGrad.addColorStop(0.75, 'rgba(0, 0, 0, 0.08)');
+    maskGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    octx.fillStyle = maskGrad;
+    octx.fillRect(0, 0, cardW, cardH);
+
+    ctx.save();
+    roundedRectPath(ctx, 0, 0, cardW, cardH, cardRadius);
+    ctx.clip();
+    ctx.drawImage(off, 0, 0, cardW, cardH);
     ctx.restore();
   }
 
@@ -64,41 +102,37 @@
     if (img && img.naturalWidth > 0) {
       ctx.drawImage(img, cx - radius, cy - radius, radius * 2, radius * 2);
     } else {
-      const grad = ctx.createLinearGradient(cx - radius, cy - radius, cx + radius, cy + radius);
-      grad.addColorStop(0, '#4f46e5');
-      grad.addColorStop(1, '#7c3aed');
-      ctx.fillStyle = grad;
+      ctx.fillStyle = '#3f3f46';
       ctx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2);
       ctx.fillStyle = '#ffffff';
-      ctx.font = `700 ${Math.round(radius * 0.95)}px ${FONT_FAMILY}`;
+      ctx.font = `600 ${Math.round(radius * 0.95)}px ${FONT_FAMILY}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const letter = String(fallbackName || '?').replace(/^@/, '').trim().charAt(0).toUpperCase() || '?';
-      ctx.fillText(letter, cx, cy + 1);
+      ctx.fillText(letter, cx, cy + 0.5);
     }
     ctx.restore();
   }
 
-  function drawGradientBackdrop(ctx, width, height, colors) {
-    const grad = ctx.createLinearGradient(0, 0, width, height);
-    grad.addColorStop(0, colors[0]);
-    grad.addColorStop(1, colors[1]);
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, width, height);
+  function drawVerifiedCheck(ctx, cx, cy, r, color) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
 
-    // Subtle top-left studio glow for depth
-    const glow = ctx.createRadialGradient(
-      width * 0.18,
-      height * 0.12,
-      10,
-      width * 0.18,
-      height * 0.12,
-      Math.max(width, height) * 0.8
-    );
-    glow.addColorStop(0, 'rgba(255, 255, 255, 0.10)');
-    glow.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(0, 0, width, height);
+    // Checkmark cutout
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.strokeStyle = '#000000';
+    ctx.lineWidth = Math.max(1.4, r * 0.28);
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - r * 0.42, cy + r * 0.04);
+    ctx.lineTo(cx - r * 0.1, cy + r * 0.36);
+    ctx.lineTo(cx + r * 0.46, cy - r * 0.3);
+    ctx.stroke();
+    ctx.restore();
   }
 
   function wrapLines(ctx, text, maxWidth, maxLines = Infinity) {
@@ -118,11 +152,8 @@
         } else {
           if (current) {
             lines.push(current);
-            if (lines.length >= maxLines) {
-              return truncateLastLine(ctx, lines, maxWidth);
-            }
+            if (lines.length >= maxLines) return truncateLastLine(ctx, lines, maxWidth);
           }
-          // Break single very long tokens if needed
           if (ctx.measureText(word).width > maxWidth) {
             let chunk = '';
             for (const ch of word) {
@@ -142,9 +173,7 @@
       }
       if (current) {
         lines.push(current);
-        if (lines.length >= maxLines) {
-          return truncateLastLine(ctx, lines, maxWidth);
-        }
+        if (lines.length >= maxLines) return truncateLastLine(ctx, lines, maxWidth);
       }
     }
     return lines;
@@ -166,6 +195,7 @@
 
   function truncateSingleLine(ctx, text, maxWidth) {
     const str = String(text || '');
+    if (maxWidth <= 0) return '';
     if (ctx.measureText(str).width <= maxWidth) return str;
     let out = str;
     while (out.length > 1 && ctx.measureText(out + '…').width > maxWidth) {
@@ -174,18 +204,24 @@
     return out.trimEnd() + '…';
   }
 
-  function drawDurationPill(ctx, durationText, thumbX, thumbY, thumbW, thumbH, theme) {
+  // Ostendo's bottom-right frosted duration pill inside thumbnail
+  function drawDurationPill(ctx, durationText, thumbX, thumbY, thumbW, thumbH, theme, scaleFactor = 1) {
     if (!durationText) return;
     ctx.save();
-    ctx.font = `700 12px ${FONT_FAMILY}`;
-    const textW = ctx.measureText(durationText).width;
-    const padX = 7;
-    const pillH = 22;
-    const pillW = textW + padX * 2;
-    const px = thumbX + thumbW - pillW - 10;
-    const py = thumbY + thumbH - pillH - 10;
+    const fontSize = Math.round(16 * scaleFactor);
+    const padX = Math.round(9 * scaleFactor);
+    const padY = Math.round(6 * scaleFactor);
+    const margin = Math.round(6 * scaleFactor);
+    const radius = Math.round(9 * scaleFactor);
 
-    roundedRectPath(ctx, px, py, pillW, pillH, 6);
+    ctx.font = `600 ${fontSize}px ${FONT_FAMILY}`;
+    const textW = ctx.measureText(durationText).width;
+    const pillW = textW + padX * 2;
+    const pillH = fontSize + padY * 2;
+    const px = thumbX + thumbW - pillW - margin;
+    const py = thumbY + thumbH - pillH - margin;
+
+    roundedRectPath(ctx, px, py, pillW, pillH, radius);
     ctx.fillStyle = theme.durationBg;
     ctx.fill();
 
@@ -196,18 +232,16 @@
     ctx.restore();
   }
 
-  // Draws the Outlier Tracker indicator pill on the final card and returns its rendered width.
-  function measureOutlierPill(ctx, outlier, options = {}) {
-    if (!outlier || outlier.status === 'no_key' || outlier.status === 'hidden') {
-      return null;
-    }
-    const compact = options.style === 'compact';
-    const fontSize = options.fontSize || 12;
-    const pillH = options.height || 26;
-    const padX = options.padX || 10;
+  // Outlier Tracker badge styled cleanly to sit inside Ostendo's bottom metadata pill bar.
+  function measureOutlierBadge(ctx, outlier, options = {}) {
+    if (!outlier || outlier.status === 'no_key' || outlier.status === 'hidden') return null;
+    const compact = options.style !== 'detailed';
+    const fontSize = options.fontSize || 15;
+    const height = options.height || 26;
+    const padX = options.padX || 9;
 
     if (outlier.status === 'loading') {
-      const label = 'Outlier…';
+      const label = '…';
       ctx.save();
       ctx.font = `700 ${fontSize}px ${FONT_FAMILY}`;
       const w = ctx.measureText(label).width + padX * 2;
@@ -217,17 +251,17 @@
         primary: label,
         secondary: '',
         width: w,
-        height: pillH,
-        style: { bg: '#2d313a', bgGradientEnd: '#242830', border: 'rgba(255,255,255,0.16)', fg: '#e2e8f0' },
+        height,
         fontSize,
         padX,
+        style: { bg: '#3f3f46', fg: '#e4e4e7' },
       };
     }
 
     if (outlier.score == null) {
       const label = outlier.format ? 'No baseline' : 'No score';
       ctx.save();
-      ctx.font = `700 ${fontSize}px ${FONT_FAMILY}`;
+      ctx.font = `600 ${Math.max(11, fontSize - 2)}px ${FONT_FAMILY}`;
       const w = ctx.measureText(label).width + padX * 2;
       ctx.restore();
       return {
@@ -235,25 +269,23 @@
         primary: label,
         secondary: '',
         width: w,
-        height: pillH,
-        style: OutlierMath.tierStyle(null),
-        fontSize,
+        height,
+        fontSize: Math.max(11, fontSize - 2),
         padX,
+        style: OutlierMath.tierStyle(null),
       };
     }
 
     const scoreText = OutlierMath.formatScore(outlier.score, outlier.cachedAt);
-    const hasMedian = !compact && outlier.median != null;
-    const secondary = hasMedian ? `vs ${OutlierMath.formatCompact(outlier.median)} med` : '';
-    const iconW = 13;
+    const secondary = !compact && outlier.median != null ? `• ${OutlierMath.formatCompact(outlier.median)}` : '';
 
     ctx.save();
-    ctx.font = `800 ${fontSize}px ${FONT_FAMILY}`;
+    ctx.font = `700 ${fontSize}px ${FONT_FAMILY}`;
     const primaryW = ctx.measureText(scoreText).width;
     let secondaryW = 0;
     if (secondary) {
-      ctx.font = `600 ${Math.max(10, fontSize - 1)}px ${FONT_FAMILY}`;
-      secondaryW = 7 + ctx.measureText(secondary).width;
+      ctx.font = `500 ${Math.max(10, fontSize - 2)}px ${FONT_FAMILY}`;
+      secondaryW = 5 + ctx.measureText(secondary).width;
     }
     ctx.restore();
 
@@ -263,86 +295,40 @@
       primary: scoreText,
       secondary,
       primaryW,
-      iconW,
-      width: padX + iconW + primaryW + secondaryW + padX,
-      height: pillH,
-      style: OutlierMath.tierStyle(outlier.score),
+      width: padX + primaryW + secondaryW + padX,
+      height,
       fontSize,
       padX,
+      style: OutlierMath.tierStyle(outlier.score),
     };
   }
 
-  function drawOutlierPill(ctx, spec, x, y) {
+  function drawOutlierBadge(ctx, spec, x, y) {
     if (!spec) return;
     ctx.save();
     const { width: w, height: h, style, fontSize, padX } = spec;
-    const radius = h / 2;
-
-    // Pill background gradient
-    const grad = ctx.createLinearGradient(x, y, x, y + h);
-    grad.addColorStop(0, style.bg);
-    grad.addColorStop(1, style.bgGradientEnd || style.bg);
+    const radius = Math.min(7, h / 2);
 
     roundedRectPath(ctx, x, y, w, h, radius);
-    ctx.fillStyle = grad;
+    ctx.fillStyle = style.bg;
     ctx.fill();
 
-    // Subtle crisp border
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = style.border;
-    ctx.stroke();
-
     const midY = y + h / 2;
-    let cursorX = x + padX;
-
     if (spec.kind === 'score') {
-      // Crisp trend-up / spark icon inside pill
-      ctx.save();
-      ctx.strokeStyle = style.fg;
-      ctx.lineWidth = 1.8;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      const ix = cursorX;
-      const iy = midY;
-      ctx.beginPath();
-      if (spec.score >= 1) {
-        // Rising trend spark arrow
-        ctx.moveTo(ix, iy + 3);
-        ctx.lineTo(ix + 3.5, iy - 0.5);
-        ctx.lineTo(ix + 6, iy + 1.5);
-        ctx.lineTo(ix + 9.5, iy - 3.2);
-        ctx.moveTo(ix + 6.5, iy - 3.2);
-        ctx.lineTo(ix + 9.5, iy - 3.2);
-        ctx.lineTo(ix + 9.5, iy - 0.2);
-      } else {
-        // Downward trend indicator for below median
-        ctx.moveTo(ix, iy - 3);
-        ctx.lineTo(ix + 3.5, iy + 0.5);
-        ctx.lineTo(ix + 6, iy - 1.2);
-        ctx.lineTo(ix + 9.5, iy + 3);
-        ctx.moveTo(ix + 6.5, iy + 3);
-        ctx.lineTo(ix + 9.5, iy + 3);
-        ctx.lineTo(ix + 9.5, iy);
-      }
-      ctx.stroke();
-      ctx.restore();
-      cursorX += spec.iconW;
-
       ctx.fillStyle = style.fg;
-      ctx.font = `800 ${fontSize}px ${FONT_FAMILY}`;
+      ctx.font = `700 ${fontSize}px ${FONT_FAMILY}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(spec.primary, cursorX, midY + 0.5);
-      cursorX += spec.primaryW;
+      ctx.fillText(spec.primary, x + padX, midY + 0.5);
 
       if (spec.secondary) {
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.86)';
-        ctx.font = `600 ${Math.max(10, fontSize - 1)}px ${FONT_FAMILY}`;
-        ctx.fillText(spec.secondary, cursorX + 7, midY + 0.5);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.88)';
+        ctx.font = `500 ${Math.max(10, fontSize - 2)}px ${FONT_FAMILY}`;
+        ctx.fillText(spec.secondary, x + padX + spec.primaryW + 5, midY + 0.5);
       }
     } else {
       ctx.fillStyle = style.fg;
-      ctx.font = `700 ${fontSize}px ${FONT_FAMILY}`;
+      ctx.font = `600 ${fontSize}px ${FONT_FAMILY}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(spec.primary, x + w / 2, midY + 0.5);
@@ -350,30 +336,108 @@
     ctx.restore();
   }
 
-  function buildMetaText(video, metaMode) {
+  function highlightMetricText(video, metaMode) {
+    if (metaMode === 'none') return '';
     const views = video.viewsText || (video.views != null ? `${OutlierMath.formatCompact(video.views)} views` : '');
     const age = video.ageText || (video.publishedAt ? OutlierMath.formatRelativeAge(video.publishedAt) : '');
-    if (metaMode === 'views') return views || age;
     if (metaMode === 'age') return age || views;
-    return [views, age].filter(Boolean).join(' • ');
+    if (metaMode === 'both') return [views, age].filter(Boolean).join(' • ');
+    return views || age;
   }
 
-  // ---------- 1. THUMBNAIL TILE CARD ----------
+  // Draws Ostendo's signature bottom rounded pill bar:
+  // [ Channel Name (✓)             Highlight Metric   [Outlier Badge] ]
+  function drawMetadataPill(ctx, rect, data, theme, opts) {
+    const { x, y, w, h, radius, padX, fontSize, badgeH, badgeFont, showOutlier, outlierStyle, metaMode } = opts;
+
+    roundedRectPath(ctx, rect.x, rect.y, rect.w, rect.h, radius);
+    ctx.fillStyle = theme.pillBg;
+    ctx.fill();
+
+    const midY = rect.y + rect.h / 2;
+    let rightEdge = rect.x + rect.w - padX;
+
+    // 1. Integrated Outlier Indicator badge on the far right of the metadata pill
+    const outlierData = showOutlier ? data.outlier : null;
+    let badgeSpec = outlierData
+      ? measureOutlierBadge(ctx, outlierData, {
+          style: outlierStyle,
+          fontSize: badgeFont,
+          height: badgeH,
+          padX: Math.max(6, Math.round(badgeFont * 0.55)),
+        })
+      : null;
+
+    // Auto-compact if detailed badge would crowd a Slim pill
+    if (badgeSpec && badgeSpec.width > rect.w * 0.42 && outlierStyle === 'detailed') {
+      badgeSpec = measureOutlierBadge(ctx, outlierData, {
+        style: 'compact',
+        fontSize: badgeFont,
+        height: badgeH,
+        padX: Math.max(6, Math.round(badgeFont * 0.55)),
+      });
+    }
+
+    if (badgeSpec) {
+      const bx = rightEdge - badgeSpec.width;
+      const by = midY - badgeSpec.height / 2;
+      drawOutlierBadge(ctx, badgeSpec, bx, by);
+      rightEdge = bx - Math.round(padX * 0.9);
+    }
+
+    // 2. Highlight Metric (Views / Age) next to the Outlier badge
+    const metricText = highlightMetricText(data, metaMode);
+    if (metricText) {
+      ctx.save();
+      ctx.font = `500 ${fontSize}px ${FONT_FAMILY}`;
+      ctx.fillStyle = theme.metaColor;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      const maxMetricW = Math.max(0, (rightEdge - (rect.x + padX)) * 0.55);
+      const renderedMetric = truncateSingleLine(ctx, metricText, maxMetricW);
+      if (renderedMetric) {
+        ctx.fillText(renderedMetric, rightEdge, midY + 0.5);
+        rightEdge -= ctx.measureText(renderedMetric).width + Math.round(padX * 1.1);
+      }
+      ctx.restore();
+    }
+
+    // 3. Channel Name + optional YouTube verified checkmark on the left
+    const leftX = rect.x + padX;
+    const checkSpace = data.verified ? fontSize * 1.15 : 0;
+    const maxChannelW = Math.max(24, rightEdge - leftX - checkSpace);
+
+    ctx.save();
+    ctx.font = `500 ${fontSize}px ${FONT_FAMILY}`;
+    ctx.fillStyle = theme.metaColor;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    const chLabel = truncateSingleLine(ctx, data.channelName || '', maxChannelW);
+    if (chLabel) {
+      ctx.fillText(chLabel, leftX, midY + 0.5);
+      if (data.verified) {
+        const chW = ctx.measureText(chLabel).width;
+        drawVerifiedCheck(ctx, leftX + chW + fontSize * 0.55, midY, fontSize * 0.38, theme.metaColor);
+      }
+    }
+    ctx.restore();
+  }
+
+  // ---------- 1. THUMBNAIL TILE CARD (Exact Ostendo Proportions) ----------
   async function renderTileCard(canvas, data, options = {}) {
-    const dpr = options.dpr || 2;
+    const scale = options.scale || OstendoThemes.getExportScale(options.exportResolution || 'M');
     const variant = options.variant || 'full'; // 'full' | 'slim' | 'raw'
-    const theme = OstendoThemes.getTileTheme(options.themeId || 'dark');
+    const theme = OstendoThemes.getTileTheme(
+      options.themeId || OstendoThemes.resolveThemeId(options.themeBase, options.themeAccent)
+    );
     const showDuration = options.showDuration !== false;
-    const metaMode = options.metaMode || 'both';
+    const metaMode = options.metaMode || 'views';
     const showOutlier = options.showOutlier !== false;
-    const outlierStyle = options.outlierStyle || 'detailed';
+    const outlierStyle = options.outlierStyle || 'compact';
 
-    const [thumbImg, avatarImg] = await Promise.all([
-      loadImage(data.thumbnailDataUrl || data.thumbnailUrl),
-      loadImage(data.avatarDataUrl || data.avatarUrl),
-    ]);
+    const thumbImg = await loadImage(data.thumbnailDataUrl || data.thumbnailUrl);
 
-    // RAW variant: pure highest-quality thumbnail
+    // RAW variant: pure highest-resolution thumbnail
     if (variant === 'raw') {
       const w = thumbImg?.naturalWidth || 1280;
       const h = thumbImg?.naturalHeight || 720;
@@ -386,11 +450,10 @@
 
     if (variant === 'slim') {
       return renderSlimTile(canvas, {
-        dpr,
+        scale,
         theme,
         data,
         thumbImg,
-        avatarImg,
         showDuration,
         metaMode,
         showOutlier,
@@ -399,11 +462,10 @@
     }
 
     return renderFullTile(canvas, {
-      dpr,
+      scale,
       theme,
       data,
       thumbImg,
-      avatarImg,
       showDuration,
       metaMode,
       showOutlier,
@@ -411,570 +473,391 @@
     });
   }
 
+  // Exact Ostendo Full Tile proportions (scaled cleanly from 300x255 base -> 500x425 logical):
+  // Outer radius: 24px, Padding: 12px, Inner thumb radius: 12px, Title: 23.5px Roboto Medium (2 lines),
+  // Bottom rounded pill bar: height 42px, radius 12px.
   function renderFullTile(canvas, p) {
-    const { dpr, theme, data, thumbImg, avatarImg, showDuration, metaMode, showOutlier, outlierStyle } = p;
-    const outerW = 680;
-    const padOuter = 40;
-    const cardW = outerW - padOuter * 2; // 600
-    const cardPad = 18;
-    const thumbW = cardW - cardPad * 2; // 564
-    const thumbH = Math.round((thumbW * 9) / 16); // 317
+    const { scale, theme, data, thumbImg, showDuration, metaMode, showOutlier, outlierStyle } = p;
+    const cardW = 500;
+    const pad = 12;
+    const outerR = 24;
+    const innerR = 12;
+    const thumbW = cardW - pad * 2; // 476
+    const thumbH = Math.round((thumbW * 9) / 16); // 268
+    const gapAfterThumb = 14;
+    const titleFont = 23.5;
+    const titleLineH = 30;
+    const titleBlockH = titleLineH * 2; // exact 2lh matching Ostendo
+    const gapBeforePill = 16;
+    const pillH = 44;
+    const cardH = pad + thumbH + gapAfterThumb + titleBlockH + gapBeforePill + pillH + pad; // 434
 
-    // Measure text height dynamically before sizing canvas
-    const probe = document.createElement('canvas').getContext('2d');
-    const avatarSize = 42;
-    const textColX = cardPad + avatarSize + 14;
-    const textMaxW = cardW - textColX - cardPad;
-    probe.font = `700 19px ${FONT_FAMILY}`;
-    const titleLines = wrapLines(probe, data.title || 'Untitled Video', textMaxW, 2);
-    const titleLineH = 25;
-    const titleBlockH = Math.max(1, titleLines.length) * titleLineH;
-
-    const outlierData = showOutlier ? data.outlier : null;
-    const pillSpec = outlierData
-      ? measureOutlierPill(probe, outlierData, { style: outlierStyle, fontSize: 12, height: 26, padX: 10 })
-      : null;
-
-    const metaRowH = 22;
-    const footerGap = pillSpec ? 12 : 0;
-    const footerRowH = pillSpec ? 34 : 0;
-    const infoBlockH = Math.max(avatarSize, titleBlockH + 8 + metaRowH);
-    const cardH = cardPad + thumbH + 16 + infoBlockH + footerGap + footerRowH + 18;
-    const outerH = cardH + padOuter * 2;
-
-    canvas.width = outerW * dpr;
-    canvas.height = outerH * dpr;
+    canvas.width = Math.round(cardW * scale);
+    canvas.height = Math.round(cardH * scale);
     const ctx = canvas.getContext('2d');
-    ctx.scale(dpr, dpr);
+    ctx.scale(scale, scale);
 
-    // 1. Backdrop
-    drawGradientBackdrop(ctx, outerW, outerH, theme.backdrop);
-
-    // 2. Elevated Card
-    const cardX = padOuter;
-    const cardY = padOuter;
-    ctx.save();
-    ctx.shadowColor = theme.shadowColor;
-    ctx.shadowBlur = 36;
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 16;
-    roundedRectPath(ctx, cardX, cardY, cardW, cardH, 22);
+    // 1. Rounded card surface (transparent outside corners, matching Ostendo PNG export!)
+    roundedRectPath(ctx, 0, 0, cardW, cardH, outerR);
     ctx.fillStyle = theme.cardBg;
     ctx.fill();
-    ctx.restore();
 
-    // Card subtle rim border
+    // 2. Subtle ambient thumbnail glow overlay inside the card
+    drawAmbientGlow(ctx, thumbImg, cardW, cardH, outerR);
+
+    // 3. Crisp 1px inner border
     ctx.save();
-    roundedRectPath(ctx, cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1, 22);
+    roundedRectPath(ctx, 0.5, 0.5, cardW - 1, cardH - 1, outerR);
     ctx.strokeStyle = theme.cardBorder;
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.restore();
 
-    // 3. Thumbnail
-    const thumbX = cardX + cardPad;
-    const thumbY = cardY + cardPad;
-    drawCoverImage(ctx, thumbImg, thumbX, thumbY, thumbW, thumbH, 14);
-
-    // Subtle inner thumbnail hairline
-    ctx.save();
-    roundedRectPath(ctx, thumbX + 0.5, thumbY + 0.5, thumbW - 1, thumbH - 1, 14);
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-    ctx.restore();
+    // 4. Rounded 16:9 thumbnail
+    drawCoverImage(ctx, thumbImg, pad, pad, thumbW, thumbH, innerR);
 
     if (showDuration && data.durationText) {
-      drawDurationPill(ctx, data.durationText, thumbX, thumbY, thumbW, thumbH, theme);
+      drawDurationPill(ctx, data.durationText, pad, pad, thumbW, thumbH, theme, 1);
     }
 
-    // 4. Video info block
-    const infoY = thumbY + thumbH + 16;
-    drawAvatar(
+    // 5. Video Title (Roboto Medium, 2 lines, left aligned)
+    const titleX = pad + 4;
+    const titleY = pad + thumbH + gapAfterThumb;
+    const titleMaxW = thumbW - 8;
+    ctx.save();
+    ctx.font = `500 ${titleFont}px ${FONT_FAMILY}`;
+    ctx.fillStyle = theme.titleColor;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    const titleLines = wrapLines(ctx, data.title || 'Untitled Video', titleMaxW, 2);
+    titleLines.forEach((line, i) => {
+      ctx.fillText(line, titleX, titleY + i * titleLineH);
+    });
+    ctx.restore();
+
+    // 6. Ostendo Bottom Metadata Pill + Integrated Outlier Indicator
+    const pillY = titleY + titleBlockH + gapBeforePill;
+    drawMetadataPill(
       ctx,
-      avatarImg,
-      cardX + cardPad + avatarSize / 2,
-      infoY + avatarSize / 2 + 2,
-      avatarSize / 2,
-      data.channelName
+      { x: pad, y: pillY, w: thumbW, h: pillH },
+      data,
+      theme,
+      {
+        radius: innerR,
+        padX: 12,
+        fontSize: 19.5,
+        badgeH: 28,
+        badgeFont: 15,
+        showOutlier,
+        outlierStyle,
+        metaMode,
+      }
     );
 
-    const tx = cardX + textColX;
-    ctx.fillStyle = theme.titleColor;
-    ctx.font = `700 19px ${FONT_FAMILY}`;
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    titleLines.forEach((line, i) => {
-      ctx.fillText(line, tx, infoY + i * titleLineH);
-    });
-
-    // Channel + views/age line
-    const metaY = infoY + titleBlockH + 7;
-    const channelText = data.channelName || '';
-    const metaText = buildMetaText(data, metaMode);
-    ctx.font = `600 14px ${FONT_FAMILY}`;
-    const channelMaxW = metaText ? Math.min(textMaxW * 0.52, ctx.measureText(channelText).width + 4) : textMaxW;
-    const truncatedChannel = truncateSingleLine(ctx, channelText, channelMaxW);
-
-    ctx.fillStyle = theme.channelColor;
-    ctx.fillText(truncatedChannel, tx, metaY);
-
-    if (metaText) {
-      const chW = truncatedChannel ? ctx.measureText(truncatedChannel).width : 0;
-      const sep = truncatedChannel ? '  •  ' : '';
-      ctx.font = `500 13.5px ${FONT_FAMILY}`;
-      ctx.fillStyle = theme.metaColor;
-      const remainW = Math.max(40, textMaxW - chW);
-      ctx.fillText(truncateSingleLine(ctx, sep + metaText, remainW), tx + chW, metaY + 0.5);
-    }
-
-    // 5. Integrated Outlier Indicator bar at bottom of card
-    if (pillSpec) {
-      const dividerY = infoY + infoBlockH + 11;
-      ctx.save();
-      ctx.strokeStyle = theme.dividerColor;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(cardX + cardPad, dividerY);
-      ctx.lineTo(cardX + cardW - cardPad, dividerY);
-      ctx.stroke();
-      ctx.restore();
-
-      const pillY = dividerY + 11;
-      drawOutlierPill(ctx, pillSpec, cardX + cardPad, pillY);
-
-      // Right-aligned format / tier caption for extra clarity
-      let rightCaption = '';
-      if (outlierData?.score != null) {
-        const formatLabel = outlierData.format === 'short' ? 'Shorts baseline' : 'Channel baseline';
-        const sampleLabel = outlierData.sample ? ` (${outlierData.sample} vids)` : '';
-        rightCaption = `${formatLabel}${sampleLabel}`;
-      } else if (outlierData?.status === 'loading') {
-        rightCaption = 'Fetching channel median…';
-      } else if (outlierData?.format) {
-        rightCaption = 'Need ≥3 mature uploads';
-      }
-      if (rightCaption) {
-        ctx.save();
-        ctx.font = `500 12px ${FONT_FAMILY}`;
-        ctx.fillStyle = theme.metaColor;
-        ctx.textAlign = 'right';
-        ctx.textBaseline = 'middle';
-        const availRight = cardW - cardPad * 2 - pillSpec.width - 14;
-        if (availRight > 60) {
-          ctx.fillText(
-            truncateSingleLine(ctx, rightCaption, availRight),
-            cardX + cardW - cardPad,
-            pillY + pillSpec.height / 2 + 0.5
-          );
-        }
-        ctx.restore();
-      }
-    }
-
-    return { width: outerW, height: outerH };
+    return { width: cardW, height: cardH };
   }
 
+  // Exact Ostendo Slim Tile proportions (scaled cleanly from 300x71.3 base -> 540x128 logical):
+  // Horizontal row: left 16:9 thumbnail (~35.5% width = 192x108), right 2-line title + bottom rounded pill bar.
   function renderSlimTile(canvas, p) {
-    const { dpr, theme, data, thumbImg, avatarImg, showDuration, metaMode, showOutlier, outlierStyle } = p;
-    const outerW = 680;
-    const padOuter = 32;
-    const cardW = outerW - padOuter * 2; // 616
-    const cardPad = 14;
-    const thumbW = 248;
-    const thumbH = 140; // 16:9
-    const cardH = thumbH + cardPad * 2; // 168
-    const outerH = cardH + padOuter * 2; // 232
+    const { scale, theme, data, thumbImg, showDuration, metaMode, showOutlier, outlierStyle } = p;
+    const cardW = 540;
+    const pad = 10;
+    const gap = 13;
+    const outerR = 19;
+    const innerR = 10;
+    const thumbW = 192;
+    const thumbH = 108; // exact 16:9
+    const cardH = thumbH + pad * 2; // 128
 
-    canvas.width = outerW * dpr;
-    canvas.height = outerH * dpr;
+    canvas.width = Math.round(cardW * scale);
+    canvas.height = Math.round(cardH * scale);
     const ctx = canvas.getContext('2d');
-    ctx.scale(dpr, dpr);
+    ctx.scale(scale, scale);
 
-    // 1. Backdrop
-    drawGradientBackdrop(ctx, outerW, outerH, theme.backdrop);
-
-    // 2. Card
-    const cardX = padOuter;
-    const cardY = padOuter;
-    ctx.save();
-    ctx.shadowColor = theme.shadowColor;
-    ctx.shadowBlur = 32;
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 14;
-    roundedRectPath(ctx, cardX, cardY, cardW, cardH, 18);
+    // 1. Rounded card surface
+    roundedRectPath(ctx, 0, 0, cardW, cardH, outerR);
     ctx.fillStyle = theme.cardBg;
     ctx.fill();
-    ctx.restore();
 
+    // 2. Ambient thumbnail glow
+    drawAmbientGlow(ctx, thumbImg, cardW, cardH, outerR);
+
+    // 3. Inner 1px border
     ctx.save();
-    roundedRectPath(ctx, cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1, 18);
+    roundedRectPath(ctx, 0.5, 0.5, cardW - 1, cardH - 1, outerR);
     ctx.strokeStyle = theme.cardBorder;
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.restore();
 
-    // 3. Left Thumbnail
-    const thumbX = cardX + cardPad;
-    const thumbY = cardY + cardPad;
-    drawCoverImage(ctx, thumbImg, thumbX, thumbY, thumbW, thumbH, 12);
-
+    // 4. Left 16:9 Thumbnail
+    drawCoverImage(ctx, thumbImg, pad, pad, thumbW, thumbH, innerR);
     if (showDuration && data.durationText) {
-      drawDurationPill(ctx, data.durationText, thumbX, thumbY, thumbW, thumbH, theme);
+      drawDurationPill(ctx, data.durationText, pad, pad, thumbW, thumbH, theme, 0.72);
     }
 
-    // 4. Right Content Column
-    const colX = thumbX + thumbW + 16;
-    const colW = cardX + cardW - cardPad - colX;
+    // 5. Right column: 2-line title + bottom metadata pill
+    const colX = pad + thumbW + gap;
+    const colW = cardW - pad - colX;
 
+    ctx.save();
+    ctx.font = `500 17.5px ${FONT_FAMILY}`;
     ctx.fillStyle = theme.titleColor;
-    ctx.font = `700 16.5px ${FONT_FAMILY}`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    const titleLines = wrapLines(ctx, data.title || 'Untitled Video', colW, 2);
+    const titleLines = wrapLines(ctx, data.title || 'Untitled Video', colW - 2, 2);
     titleLines.forEach((line, i) => {
-      ctx.fillText(line, colX, thumbY + 2 + i * 22);
+      ctx.fillText(line, colX + 2, pad + 3 + i * 22);
     });
+    ctx.restore();
 
-    // Channel avatar + channel name
-    const chY = thumbY + 2 + Math.max(1, titleLines.length) * 22 + 10;
-    const miniAvatarR = 11;
-    drawAvatar(ctx, avatarImg, colX + miniAvatarR, chY + miniAvatarR, miniAvatarR, data.channelName);
-
-    ctx.font = `600 13px ${FONT_FAMILY}`;
-    ctx.fillStyle = theme.channelColor;
-    ctx.textBaseline = 'middle';
-    ctx.fillText(
-      truncateSingleLine(ctx, data.channelName || '', colW - miniAvatarR * 2 - 8),
-      colX + miniAvatarR * 2 + 8,
-      chY + miniAvatarR + 0.5
+    const pillH = 34;
+    const pillY = pad + thumbH - pillH;
+    drawMetadataPill(
+      ctx,
+      { x: colX, y: pillY, w: colW, h: pillH },
+      data,
+      theme,
+      {
+        radius: 9,
+        padX: 10,
+        fontSize: 15,
+        badgeH: 23,
+        badgeFont: 12.5,
+        showOutlier,
+        outlierStyle,
+        metaMode,
+      }
     );
 
-    // Bottom row: Outlier pill + views/age metadata
-    const bottomY = thumbY + thumbH - 25;
-    const outlierData = showOutlier ? data.outlier : null;
-    const pillSpec = outlierData
-      ? measureOutlierPill(ctx, outlierData, {
-          style: outlierStyle === 'detailed' ? 'detailed' : 'compact',
-          fontSize: 11.5,
-          height: 24,
-          padX: 9,
-        })
-      : null;
-
-    const metaText = buildMetaText(data, metaMode);
-    if (pillSpec) {
-      // If pill + meta won't both fit comfortably, automatically tighten pill to compact
-      let activePill = pillSpec;
-      if (metaText && pillSpec.width > colW * 0.58 && outlierStyle === 'detailed') {
-        activePill = measureOutlierPill(ctx, outlierData, {
-          style: 'compact',
-          fontSize: 11.5,
-          height: 24,
-          padX: 9,
-        });
-      }
-      drawOutlierPill(ctx, activePill, colX, bottomY);
-
-      if (metaText) {
-        const metaX = colX + activePill.width + 10;
-        const availW = colX + colW - metaX;
-        if (availW > 36) {
-          ctx.font = `500 12.5px ${FONT_FAMILY}`;
-          ctx.fillStyle = theme.metaColor;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(
-            truncateSingleLine(ctx, metaText, availW),
-            metaX,
-            bottomY + activePill.height / 2 + 0.5
-          );
-        }
-      }
-    } else if (metaText) {
-      ctx.font = `500 13px ${FONT_FAMILY}`;
-      ctx.fillStyle = theme.metaColor;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(truncateSingleLine(ctx, metaText, colW), colX, bottomY + 12);
-    }
-
-    return { width: outerW, height: outerH };
+    return { width: cardW, height: cardH };
   }
 
-  // ---------- 2. COMMENT CARD ----------
+  // ---------- 2. COMMENT CARD (Exact Ostendo Comment Tile Layout) ----------
   async function renderCommentCard(canvas, data, options = {}) {
-    const dpr = options.dpr || 2;
+    const scale = options.scale || OstendoThemes.getExportScale(options.exportResolution || 'M');
     const theme = OstendoThemes.getCommentTheme(options.commentTheme || 'dark');
     const showReply = options.showReply !== false && !!data.reply;
-    const showVideoHeader = options.showCommentVideoHeader !== false && !!data.video?.title;
     const showOutlier = options.showOutlier !== false;
+    const metaMode = options.metaMode || 'age';
 
     const [authorImg, replyImg, videoThumbImg] = await Promise.all([
       loadImage(data.authorAvatarDataUrl || data.authorAvatarUrl),
       loadImage(showReply ? (data.reply.authorAvatarDataUrl || data.reply.authorAvatarUrl) : null),
-      loadImage(showVideoHeader ? (data.video.thumbnailDataUrl || data.video.thumbnailUrl) : null),
+      loadImage(data.video?.thumbnailDataUrl || data.video?.thumbnailUrl),
     ]);
 
-    const outerW = 680;
-    const padOuter = 36;
-    const cardW = outerW - padOuter * 2; // 608
-    const padInner = 22;
+    const cardW = 560;
+    const pad = 16;
+    const outerR = 20;
+
+    // Embedded Slim Tile header dimensions
+    const miniW = 152;
+    const miniH = 86;
+    const headerH = miniH + pad * 2;
 
     const probe = document.createElement('canvas').getContext('2d');
-    const avatarSize = 40;
-    const bodyX = padInner + avatarSize + 14;
-    const bodyMaxW = cardW - bodyX - padInner;
+    const avatarR = 20;
+    const cBodyX = pad + avatarR * 2 + 13;
+    const cBodyMaxW = cardW - cBodyX - pad;
 
-    probe.font = `400 15.5px ${FONT_FAMILY}`;
-    const commentLines = wrapLines(probe, data.text || '', bodyMaxW, 12);
-    const commentLineH = 22;
-    const commentBlockH = 24 + Math.max(1, commentLines.length) * commentLineH + (data.likes ? 24 : 6);
+    probe.font = `400 17px ${FONT_FAMILY}`;
+    const commentLines = wrapLines(probe, data.text || '', cBodyMaxW, 12);
+    const commentLineH = 24;
+    const mainCommentH = Math.max(avatarR * 2, 24 + Math.max(1, commentLines.length) * commentLineH);
 
+    // Optional indented 1st reply directly beneath comment text column (exact Ostendo layout)
     let replyLines = [];
-    let replyBoxH = 0;
-    const replyAvatarSize = 28;
-    const replyTextMaxW = bodyMaxW - 24 - replyAvatarSize - 10;
+    let replyH = 0;
+    const replyAvatarR = 17;
+    const replyBodyX = cBodyX + replyAvatarR * 2 + 12;
+    const replyBodyMaxW = cardW - replyBodyX - pad;
     if (showReply) {
-      probe.font = `400 14px ${FONT_FAMILY}`;
-      replyLines = wrapLines(probe, data.reply.text || '', replyTextMaxW, 6);
-      replyBoxH = 14 + 20 + Math.max(1, replyLines.length) * 20 + (data.reply.likes ? 20 : 4) + 12;
+      probe.font = `400 16px ${FONT_FAMILY}`;
+      replyLines = wrapLines(probe, data.reply.text || '', replyBodyMaxW, 7);
+      replyH = Math.max(replyAvatarR * 2, 22 + Math.max(1, replyLines.length) * 22);
     }
 
-    const headerH = showVideoHeader ? 72 : 0;
-    const cardH =
-      headerH +
-      padInner +
-      Math.max(avatarSize, commentBlockH) +
-      (showReply ? 14 + replyBoxH : 0) +
-      padInner;
-    const outerH = cardH + padOuter * 2;
+    const cardH = headerH + 1 + pad + mainCommentH + (showReply ? 18 + replyH : 0) + pad + 4;
 
-    canvas.width = outerW * dpr;
-    canvas.height = outerH * dpr;
+    canvas.width = Math.round(cardW * scale);
+    canvas.height = Math.round(cardH * scale);
     const ctx = canvas.getContext('2d');
-    ctx.scale(dpr, dpr);
+    ctx.scale(scale, scale);
 
-    // 1. Backdrop
-    drawGradientBackdrop(ctx, outerW, outerH, theme.backdrop);
-
-    // 2. Card container
-    const cardX = padOuter;
-    const cardY = padOuter;
-    ctx.save();
-    ctx.shadowColor = theme.shadowColor;
-    ctx.shadowBlur = 32;
-    ctx.shadowOffsetX = 0;
-    ctx.shadowOffsetY = 14;
-    roundedRectPath(ctx, cardX, cardY, cardW, cardH, 20);
+    // 1. Card background + subtle ambient glow from video thumbnail
+    roundedRectPath(ctx, 0, 0, cardW, cardH, outerR);
     ctx.fillStyle = theme.cardBg;
     ctx.fill();
-    ctx.restore();
+    drawAmbientGlow(ctx, videoThumbImg, cardW, headerH + 40, outerR);
 
-    // Clip card for header band
     ctx.save();
-    roundedRectPath(ctx, cardX, cardY, cardW, cardH, 20);
-    ctx.clip();
-
-    // 3. Video Context Header Bar (with optional Outlier Indicator!)
-    if (showVideoHeader) {
-      ctx.fillStyle = theme.headerBg;
-      ctx.fillRect(cardX, cardY, cardW, headerH);
-
-      ctx.strokeStyle = theme.cardBorder;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(cardX, cardY + headerH - 0.5);
-      ctx.lineTo(cardX + cardW, cardY + headerH - 0.5);
-      ctx.stroke();
-
-      const miniW = 82;
-      const miniH = 46;
-      const miniX = cardX + padInner;
-      const miniY = cardY + (headerH - miniH) / 2;
-      drawCoverImage(ctx, videoThumbImg, miniX, miniY, miniW, miniH, 8);
-
-      const outlierData = showOutlier ? data.video?.outlier : null;
-      const pillSpec = outlierData
-        ? measureOutlierPill(ctx, outlierData, { style: 'compact', fontSize: 11, height: 22, padX: 8 })
-        : null;
-
-      const vTextX = miniX + miniW + 12;
-      const vTextMaxW = cardX + cardW - padInner - vTextX - (pillSpec ? pillSpec.width + 10 : 0);
-
-      ctx.fillStyle = theme.titleColor;
-      ctx.font = `700 13.5px ${FONT_FAMILY}`;
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'top';
-      ctx.fillText(truncateSingleLine(ctx, data.video.title, vTextMaxW), vTextX, miniY + 4);
-
-      ctx.fillStyle = theme.metaColor;
-      ctx.font = `500 12px ${FONT_FAMILY}`;
-      const vSub = [data.video.channelName, data.video.viewsText].filter(Boolean).join(' • ');
-      ctx.fillText(truncateSingleLine(ctx, vSub, vTextMaxW), vTextX, miniY + 25);
-
-      if (pillSpec) {
-        drawOutlierPill(
-          ctx,
-          pillSpec,
-          cardX + cardW - padInner - pillSpec.width,
-          cardY + (headerH - pillSpec.height) / 2
-        );
-      }
-    }
-
-    ctx.restore();
-
-    // Outer card border
-    ctx.save();
-    roundedRectPath(ctx, cardX + 0.5, cardY + 0.5, cardW - 1, cardH - 1, 20);
+    roundedRectPath(ctx, 0.5, 0.5, cardW - 1, cardH - 1, outerR);
     ctx.strokeStyle = theme.cardBorder;
     ctx.lineWidth = 1;
     ctx.stroke();
     ctx.restore();
 
-    // 4. Main Comment
-    const cStartY = cardY + headerH + padInner;
-    drawAvatar(
+    // 2. Top Embedded Slim Tile Video Header
+    drawCoverImage(ctx, videoThumbImg, pad, pad, miniW, miniH, 10);
+
+    const hColX = pad + miniW + 14;
+    const hColW = cardW - pad - hColX;
+    ctx.save();
+    ctx.font = `500 16.5px ${FONT_FAMILY}`;
+    ctx.fillStyle = theme.titleColor;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    const vTitleLines = wrapLines(ctx, data.video?.title || 'YouTube Video', hColW, 2);
+    vTitleLines.forEach((line, i) => {
+      ctx.fillText(line, hColX, pad + 2 + i * 21);
+    });
+    ctx.restore();
+
+    const hPillH = 30;
+    drawMetadataPill(
       ctx,
-      authorImg,
-      cardX + padInner + avatarSize / 2,
-      cStartY + avatarSize / 2,
-      avatarSize / 2,
-      data.author
+      { x: hColX, y: pad + miniH - hPillH, w: hColW, h: hPillH },
+      data.video || {},
+      theme,
+      {
+        radius: 8,
+        padX: 9,
+        fontSize: 13.5,
+        badgeH: 21,
+        badgeFont: 11.5,
+        showOutlier,
+        outlierStyle: 'compact',
+        metaMode,
+      }
     );
 
-    const tx = cardX + bodyX;
-    ctx.font = `700 14px ${FONT_FAMILY}`;
+    // 3. Full-width hairline divider (matching Ostendo Comment Tile)
+    ctx.save();
+    ctx.strokeStyle = theme.dividerColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, headerH + 0.5);
+    ctx.lineTo(cardW, headerH + 0.5);
+    ctx.stroke();
+    ctx.restore();
+
+    // 4. Main Comment
+    const cY = headerH + 1 + pad;
+    drawAvatar(ctx, authorImg, pad + avatarR, cY + avatarR, avatarR, data.author);
+
+    ctx.save();
+    ctx.font = `500 14.5px ${FONT_FAMILY}`;
     ctx.fillStyle = theme.authorColor;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
-    const authorLabel = data.author || 'YouTube User';
-    ctx.fillText(authorLabel, tx, cStartY);
-
-    if (data.publishedText) {
-      const aW = ctx.measureText(authorLabel).width;
-      ctx.font = `500 12.5px ${FONT_FAMILY}`;
-      ctx.fillStyle = theme.metaColor;
-      ctx.fillText(data.publishedText, tx + aW + 10, cStartY + 1);
+    const authorLabel = data.author || '@user';
+    ctx.fillText(authorLabel, cBodyX, cY);
+    if (data.isOwner || data.verified) {
+      const aw = ctx.measureText(authorLabel).width;
+      drawVerifiedCheck(ctx, cBodyX + aw + 9, cY + 7.5, 5.5, theme.authorColor);
     }
 
-    ctx.font = `400 15.5px ${FONT_FAMILY}`;
+    ctx.font = `400 17px ${FONT_FAMILY}`;
     ctx.fillStyle = theme.textColor;
     commentLines.forEach((line, i) => {
-      ctx.fillText(line, tx, cStartY + 24 + i * commentLineH);
+      ctx.fillText(line, cBodyX, cY + 24 + i * commentLineH);
     });
+    ctx.restore();
 
-    if (data.likes) {
-      const likeY = cStartY + 24 + Math.max(1, commentLines.length) * commentLineH + 6;
-      ctx.font = `600 12.5px ${FONT_FAMILY}`;
-      ctx.fillStyle = theme.metaColor;
-      ctx.fillText(`👍  ${data.likes}`, tx, likeY);
-    }
-
-    // 5. Optional First Reply
+    // 5. Optional Indented 1st Reply
     if (showReply) {
-      const rBoxX = tx;
-      const rBoxY = cStartY + Math.max(avatarSize, commentBlockH) + 14;
-      const rBoxW = bodyMaxW;
+      const rY = cY + mainCommentH + 18;
+      drawAvatar(ctx, replyImg, cBodyX + replyAvatarR, rY + replyAvatarR, replyAvatarR, data.reply.author);
 
-      roundedRectPath(ctx, rBoxX, rBoxY, rBoxW, replyBoxH, 12);
-      ctx.fillStyle = theme.replyBg;
-      ctx.fill();
-      ctx.strokeStyle = theme.replyBorder;
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      const rInnerX = rBoxX + 12;
-      const rInnerY = rBoxY + 12;
-      drawAvatar(
-        ctx,
-        replyImg,
-        rInnerX + replyAvatarSize / 2,
-        rInnerY + replyAvatarSize / 2,
-        replyAvatarSize / 2,
-        data.reply.author
-      );
-
-      const rtx = rInnerX + replyAvatarSize + 10;
-      ctx.font = `700 13px ${FONT_FAMILY}`;
+      ctx.save();
+      ctx.font = `500 13.5px ${FONT_FAMILY}`;
       ctx.fillStyle = theme.authorColor;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'top';
-      const rAuthor = data.reply.author || 'Reply';
-      ctx.fillText(rAuthor, rtx, rInnerY);
-
-      if (data.reply.publishedText) {
-        const raW = ctx.measureText(rAuthor).width;
-        ctx.font = `500 11.5px ${FONT_FAMILY}`;
-        ctx.fillStyle = theme.metaColor;
-        ctx.fillText(data.reply.publishedText, rtx + raW + 8, rInnerY + 1);
+      const rAuthor = data.reply.author || '@reply';
+      ctx.fillText(rAuthor, replyBodyX, rY);
+      if (data.reply.isOwner || data.reply.verified) {
+        const raw = ctx.measureText(rAuthor).width;
+        drawVerifiedCheck(ctx, replyBodyX + raw + 8, rY + 7, 5, theme.authorColor);
       }
 
-      ctx.font = `400 14px ${FONT_FAMILY}`;
+      ctx.font = `400 16px ${FONT_FAMILY}`;
       ctx.fillStyle = theme.textColor;
       replyLines.forEach((line, i) => {
-        ctx.fillText(line, rtx, rInnerY + 20 + i * 20);
+        ctx.fillText(line, replyBodyX, rY + 22 + i * 22);
       });
-
-      if (data.reply.likes) {
-        const rlY = rInnerY + 20 + Math.max(1, replyLines.length) * 20 + 4;
-        ctx.font = `600 11.5px ${FONT_FAMILY}`;
-        ctx.fillStyle = theme.metaColor;
-        ctx.fillText(`👍  ${data.reply.likes}`, rtx, rlY);
-      }
+      ctx.restore();
     }
 
-    return { width: outerW, height: outerH };
+    return { width: cardW, height: cardH };
   }
 
-  // ---------- 3. VIDEO SCREENSHOT + ANNOTATIONS ----------
+  // ---------- 3. VIDEO SCREENSHOT + ANNOTATIONS (Ostendo Rounded Frame) ----------
   async function renderVideoScreenshot(canvas, data, strokes = []) {
     const img = await loadImage(data.frameDataUrl);
-    const w = img?.naturalWidth || data.width || 1280;
-    const h = img?.naturalHeight || data.height || 720;
+    const frameW = img?.naturalWidth || data.width || 1280;
+    const frameH = img?.naturalHeight || data.height || 720;
+    const pad = Math.round(frameW * 0.012);
+    const outerR = Math.round(frameW * 0.022);
+    const innerR = Math.round(frameW * 0.013);
+    const w = frameW + pad * 2;
+    const h = frameH + pad * 2;
+
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
 
-    if (img) {
-      ctx.drawImage(img, 0, 0, w, h);
-    } else {
-      ctx.fillStyle = '#000000';
-      ctx.fillRect(0, 0, w, h);
-    }
+    // Ostendo sleek dark rounded frame around the video screenshot
+    roundedRectPath(ctx, 0, 0, w, h, outerR);
+    ctx.fillStyle = 'rgb(20, 20, 20)';
+    ctx.fill();
 
-    // Draw smooth freehand annotation strokes (normalized coordinates 0..1)
+    ctx.save();
+    roundedRectPath(ctx, 0.5, 0.5, w - 1, h - 1, outerR);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+    ctx.lineWidth = Math.max(1, Math.round(frameW / 640));
+    ctx.stroke();
+    ctx.restore();
+
+    drawCoverImage(ctx, img, pad, pad, frameW, frameH, innerR);
+
+    // Draw smooth freehand annotation strokes clipped to the video frame
+    ctx.save();
+    roundedRectPath(ctx, pad, pad, frameW, frameH, innerR);
+    ctx.clip();
     for (const stroke of strokes) {
       if (!stroke.points?.length) continue;
       ctx.save();
       ctx.strokeStyle = stroke.color;
       ctx.fillStyle = stroke.color;
-      ctx.lineWidth = (stroke.size || 6) * (w / 960);
+      ctx.lineWidth = (stroke.size || 8) * (frameW / 960);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
 
       if (stroke.points.length === 1) {
         const p = stroke.points[0];
         ctx.beginPath();
-        ctx.arc(p.x * w, p.y * h, ctx.lineWidth / 2, 0, Math.PI * 2);
+        ctx.arc(pad + p.x * frameW, pad + p.y * frameH, ctx.lineWidth / 2, 0, Math.PI * 2);
         ctx.fill();
       } else {
         ctx.beginPath();
-        ctx.moveTo(stroke.points[0].x * w, stroke.points[0].y * h);
+        ctx.moveTo(pad + stroke.points[0].x * frameW, pad + stroke.points[0].y * frameH);
         for (let i = 1; i < stroke.points.length - 1; i++) {
           const p0 = stroke.points[i];
           const p1 = stroke.points[i + 1];
-          const midX = ((p0.x + p1.x) / 2) * w;
-          const midY = ((p0.y + p1.y) / 2) * h;
-          ctx.quadraticCurveTo(p0.x * w, p0.y * h, midX, midY);
+          const midX = pad + ((p0.x + p1.x) / 2) * frameW;
+          const midY = pad + ((p0.y + p1.y) / 2) * frameH;
+          ctx.quadraticCurveTo(pad + p0.x * frameW, pad + p0.y * frameH, midX, midY);
         }
         const last = stroke.points[stroke.points.length - 1];
-        ctx.lineTo(last.x * w, last.y * h);
+        ctx.lineTo(pad + last.x * frameW, pad + last.y * frameH);
         ctx.stroke();
       }
       ctx.restore();
     }
+    ctx.restore();
 
     return { width: w, height: h };
   }

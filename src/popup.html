@@ -8,69 +8,98 @@
   </head>
   <body>
     <header class="header">
-      <div class="brand">
-        <img src="../icons/icon-32.png" alt="" class="logo" />
-        <div>
-          <h1>Outlier Collector</h1>
-          <p class="subtitle">Ostendo Capture + Outlier Score</p>
-        </div>
+      <div class="header-spacer"></div>
+      <div class="brand-center">
+        <h1>Outlier Collector</h1>
       </div>
-      <button id="api-pill" class="pill pill-warn" type="button" title="Configure YouTube Data API v3 key">
-        Set API Key
-      </button>
+      <div class="header-right">
+        <button id="api-pill" class="pill pill-warn" type="button" title="Configure YouTube Data API v3 key">
+          API Key
+        </button>
+      </div>
     </header>
 
-    <section class="actions">
-      <button id="btn-capture" class="btn btn-primary" type="button">
-        Enter Capture Mode
-      </button>
-      <div id="watch-actions" class="watch-actions" hidden>
-        <button id="btn-watch-tile" class="btn" type="button">Current Tile</button>
-        <button id="btn-watch-frame" class="btn" type="button">Video Frame</button>
+    <section class="section">
+      <div class="section-heading">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="3"/>
+          <circle cx="8.5" cy="9.5" r="1.5"/>
+          <path d="m21 15-5-5L5 20"/>
+        </svg>
+        <span>Thumbnail Tile Settings</span>
       </div>
-      <p id="tab-hint" class="hint" hidden>Open youtube.com to capture tiles, comments, or frames.</p>
+
+      <!-- Ostendo's 3 side-by-side 2-option segmented controls: Shape | Theme | Highlight -->
+      <div class="controls-grid">
+        <div class="control-col">
+          <span class="col-label">Shape</span>
+          <div class="segmented" id="variant-seg">
+            <button class="seg-btn" data-val="full" type="button">Full</button>
+            <button class="seg-btn" data-val="slim" type="button">Slim</button>
+          </div>
+        </div>
+        <div class="control-col">
+          <span class="col-label">Theme</span>
+          <div class="segmented" id="base-seg">
+            <button class="seg-btn" data-val="dark" type="button">Dark</button>
+            <button class="seg-btn" data-val="light" type="button">Light</button>
+          </div>
+        </div>
+        <div class="control-col">
+          <span class="col-label">Highlight</span>
+          <div class="segmented" id="meta-seg">
+            <button class="seg-btn" data-val="views" type="button">Views</button>
+            <button class="seg-btn" data-val="age" type="button">Age</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 5 Ostendo Accent Color Dots (2 base × 5 accents = 10 themes) -->
+      <div class="accent-row">
+        <span class="row-caption">Color</span>
+        <div class="accent-dots" id="accent-dots"></div>
+        <button id="toggle-duration" class="mini-chip" type="button" title="Show/hide duration pill">
+          12:34
+        </button>
+      </div>
+
+      <!-- Live Ostendo Preview Tile Canvas -->
+      <div class="preview-box">
+        <canvas id="preview-canvas"></canvas>
+      </div>
     </section>
 
-    <section class="panel">
-      <div class="section-label">Default Card Shape</div>
-      <div class="segmented" id="variant-seg">
-        <button class="seg-btn" data-val="full" type="button">Full</button>
-        <button class="seg-btn" data-val="slim" type="button">Slim</button>
-        <button class="seg-btn" data-val="raw" type="button">Raw</button>
+    <section class="section settings-list">
+      <div class="setting-row">
+        <span>Outlier Indicator</span>
+        <div class="segmented compact" id="outlier-seg">
+          <button class="seg-btn" data-val="compact" type="button">4.2x</button>
+          <button class="seg-btn" data-val="detailed" type="button">Detail</button>
+          <button class="seg-btn" data-val="off" type="button">Off</button>
+        </div>
       </div>
 
-      <div class="section-label" style="margin-top: 12px;">Default Color Theme</div>
-      <div class="swatches" id="theme-swatches"></div>
-
-      <div class="section-label" style="margin-top: 12px;">Metadata Display</div>
-      <div class="segmented" id="meta-seg">
-        <button class="seg-btn" data-val="views" type="button">Views</button>
-        <button class="seg-btn" data-val="age" type="button">Age</button>
-        <button class="seg-btn" data-val="both" type="button">Both</button>
+      <div class="setting-row">
+        <span>Dismiss After Save / Copy</span>
+        <button id="toggle-dismiss" class="switch" role="switch" aria-checked="false" type="button"></button>
       </div>
 
-      <div class="toggle-row">
-        <span>Show video length</span>
-        <button id="toggle-duration" class="switch" role="switch" aria-checked="true" type="button"></button>
+      <div class="setting-row">
+        <span>Export Resolution</span>
+        <div class="segmented compact" id="res-seg">
+          <button class="seg-btn" data-val="S" type="button">S</button>
+          <button class="seg-btn" data-val="M" type="button">M</button>
+          <button class="seg-btn" data-val="L" type="button">L</button>
+        </div>
       </div>
 
-      <div class="toggle-row">
-        <span>Outlier indicator on card</span>
-        <button id="toggle-outlier" class="switch" role="switch" aria-checked="true" type="button"></button>
-      </div>
-
-      <div class="toggle-row">
-        <span>Show badges on YouTube feeds</span>
+      <div class="setting-row">
+        <span>Badges on YouTube Feeds</span>
         <button id="toggle-feed" class="switch" role="switch" aria-checked="false" type="button"></button>
       </div>
-    </section>
 
-    <section class="panel shortcut-panel">
-      <div class="shortcut-row">
-        <div>
-          <div class="shortcut-title">Capture Shortcut</div>
-          <div class="shortcut-sub">Press on any YouTube page</div>
-        </div>
+      <div class="setting-row">
+        <span>Capture Shortcut</span>
         <div class="shortcut-controls">
           <button id="shortcut-btn" class="kbd-btn" type="button" title="Click then press a key combo">
             Ctrl+D
@@ -80,11 +109,22 @@
       </div>
     </section>
 
+    <section class="actions">
+      <button id="btn-capture" class="btn btn-primary" type="button">Enter Capture Mode</button>
+      <div id="watch-actions" class="watch-actions" hidden>
+        <button id="btn-watch-tile" class="btn" type="button">Current Tile</button>
+        <button id="btn-watch-frame" class="btn" type="button">Video Frame</button>
+      </div>
+      <p id="tab-hint" class="hint" hidden>Open youtube.com to capture tiles, comments, or frames.</p>
+    </section>
+
     <footer class="footer">
-      <button id="btn-options" class="link-btn" type="button">YouTube API Key &amp; Settings →</button>
+      <button id="btn-options" class="link-btn" type="button">YouTube Data API Key &amp; Settings →</button>
     </footer>
 
+    <script src="outlier-math.js"></script>
     <script src="themes.js"></script>
+    <script src="card-renderer.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

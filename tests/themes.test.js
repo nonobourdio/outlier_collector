@@ -4,25 +4,33 @@ const fs = require('node:fs');
 const path = require('node:path');
 const OstendoThemes = require('../src/themes.js');
 
-test('provides 10 distinct Ostendo tile themes, 2 comment themes, 4 brush colors, and 3 brush sizes', () => {
+test('provides exact 10 Ostendo themes (Dark/Light x 5 accents), 2 comment themes, brushes, and S/M/L export presets', () => {
   assert.equal(OstendoThemes.TILE_THEMES.length, 10);
   const ids = new Set(OstendoThemes.TILE_THEMES.map((t) => t.id));
   assert.equal(ids.size, 10);
+  assert.equal(OstendoThemes.ACCENT_OPTIONS.length, 5);
 
   for (const theme of OstendoThemes.TILE_THEMES) {
     assert.ok(theme.name);
-    assert.equal(theme.backdrop.length, 2);
-    assert.equal(theme.swatch.length, 2);
+    assert.ok(['dark', 'light'].includes(theme.base));
     assert.ok(theme.cardBg);
+    assert.ok(theme.pillBg);
     assert.ok(theme.titleColor);
+    assert.ok(theme.metaColor);
+    assert.ok(theme.durationBg);
   }
 
+  assert.equal(OstendoThemes.getTileTheme('light', 'green').cardBg, 'rgb(221, 251, 217)');
+  assert.equal(OstendoThemes.getTileTheme('dark', 'blue').cardBg, 'rgb(20, 20, 50)');
+  assert.equal(OstendoThemes.getTileTheme('unknown').id, 'dark-neutral');
+
   assert.deepEqual(Object.keys(OstendoThemes.COMMENT_THEMES).sort(), ['dark', 'light']);
+  assert.equal(OstendoThemes.getCommentTheme('unknown').id, 'dark');
   assert.equal(OstendoThemes.BRUSH_COLORS.length, 4);
   assert.equal(OstendoThemes.BRUSH_SIZES.length, 3);
-
-  assert.equal(OstendoThemes.getTileTheme('unknown').id, 'dark');
-  assert.equal(OstendoThemes.getCommentTheme('unknown').id, 'dark');
+  assert.deepEqual(Object.keys(OstendoThemes.EXPORT_RESOLUTIONS), ['S', 'M', 'L']);
+  assert.ok(OstendoThemes.getExportScale('L') > OstendoThemes.getExportScale('M'));
+  assert.ok(OstendoThemes.getExportScale('M') > OstendoThemes.getExportScale('S'));
 });
 
 test('manifest.json references only existing files and valid MV3 fields', () => {

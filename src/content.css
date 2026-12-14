@@ -1,20 +1,21 @@
-/* Styles injected into YouTube pages for the masthead button, capture mode highlight,
-   and optional Outlier Tracker inline feed badges. The main Card Editor Modal lives in Shadow DOM. */
+/* Styles injected into YouTube pages for the Ostendo-style masthead eye button,
+   capture mode spotlight, and optional Outlier Tracker inline feed badges.
+   The floating Card Editor lives inside an isolated Shadow DOM root. */
 
-/* Masthead Capture Button */
+/* Masthead Eye Button (Ostendo style: sleek rounded button, white-on-black pill when active) */
 #oc-masthead-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   margin-right: 8px;
-  border: none;
-  border-radius: 50%;
+  border: 1px solid transparent;
+  border-radius: 12px;
   background: transparent;
   color: var(--yt-spec-text-primary, #f1f1f1);
   cursor: pointer;
-  transition: background-color 0.16s ease, transform 0.16s ease, color 0.16s ease;
+  transition: background-color 0.16s ease, color 0.16s ease, box-shadow 0.16s ease, transform 0.14s ease;
   position: relative;
   flex-shrink: 0;
 }
@@ -24,9 +25,9 @@
 }
 
 #oc-masthead-btn.oc-active {
-  background: #1e9e5a;
-  color: #ffffff;
-  box-shadow: 0 0 0 3px rgba(30, 158, 90, 0.35);
+  background: #ffffff;
+  color: #141414;
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.25), 0 4px 14px rgba(0, 0, 0, 0.35);
 }
 
 #oc-masthead-btn svg {
@@ -35,7 +36,7 @@
   display: block;
 }
 
-/* Capture mode cursor & hover spotlight */
+/* Capture mode cursor & spotlight */
 html.oc-capture-active,
 html.oc-capture-active * {
   cursor: crosshair !important;
@@ -45,8 +46,8 @@ html.oc-capture-active * {
   position: fixed;
   inset: 0;
   z-index: 2147483640;
-  background: rgba(8, 10, 16, 0.42);
-  backdrop-filter: blur(2px);
+  background: rgba(10, 10, 12, 0.56);
+  backdrop-filter: blur(5px);
   pointer-events: none;
   transition: opacity 0.15s ease;
 }
@@ -55,12 +56,12 @@ html.oc-capture-active * {
   position: fixed;
   z-index: 2147483642;
   pointer-events: none;
-  border: 2.5px solid #22c55e;
-  border-radius: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.92);
+  border-radius: 16px;
   box-shadow:
-    0 0 0 4px rgba(34, 197, 94, 0.22),
-    0 12px 32px rgba(0, 0, 0, 0.45);
-  background: rgba(34, 197, 94, 0.06);
+    0 0 0 4px rgba(255, 255, 255, 0.16),
+    0 16px 38px rgba(0, 0, 0, 0.55);
+  background: rgba(255, 255, 255, 0.05);
   transition:
     top 0.08s ease-out,
     left 0.08s ease-out,
@@ -76,16 +77,17 @@ html.oc-capture-active * {
 
 #oc-hover-label {
   position: absolute;
-  top: -30px;
+  top: -32px;
   left: 0;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: #1e9e5a;
+  padding: 5px 11px;
+  border-radius: 10px;
+  background: rgba(20, 20, 20, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.18);
   color: #ffffff;
-  font: 700 11.5px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  letter-spacing: 0.2px;
+  font: 600 11.5px/1.2 Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  letter-spacing: 0.15px;
   white-space: nowrap;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
 }
 
 /* Optional Outlier Tracker Feed Badges (matching Forward-Future/outlier-tracker styling) */

@@ -1,9 +1,5 @@
-// YouTube content script:
-// 1. Ostendo-style capture button in YouTube masthead + customizable shortcut (default Ctrl+D).
-// 2. Capture Mode spotlight for YouTube Video Tiles, Comments (+1 reply), and Video Frame Screenshots.
-// 3. Shadow-DOM Card Editor Modal with 10 themes, Full/Slim/Raw variants, drawing tools,
-//    and live Outlier Tracker indicator baked onto the final exported PNG.
-// 4. Optional inline Outlier Tracker feed badges when enabled in settings.
+// YouTube content script matching Ostendo's floating capture & editor UI,
+// with integrated Outlier Tracker performance indicators on the final exported cards.
 
 (() => {
   if (window.__OUTLIER_COLLECTOR_LOADED__) return;
@@ -22,7 +18,7 @@
 
   let settings = { ...OstendoThemes.DEFAULT_SETTINGS };
   let captureActive = false;
-  let hoveredTarget = null; // { kind: 'video' | 'comment' | 'player', el }
+  let hoveredTarget = null;
   let modalOpen = false;
   let backdropEl = null;
   let hoverRingEl = null;
@@ -51,25 +47,49 @@
     });
   }
 
+  function normalizeSettings(raw) {
+    const merged = {
+      ...OstendoThemes.DEFAULT_SETTINGS,
+      ...(raw || {}),
+      shortcut: {
+        ...OstendoThemes.DEFAULT_SETTINGS.shortcut,
+        ...(raw?.shortcut || {}),
+      },
+    };
+    const resolvedTheme = OstendoThemes.getTileTheme(merged.themeId);
+    merged.themeBase = merged.themeBase || resolvedTheme.base;
+    merged.themeAccent = merged.themeAccent || resolvedTheme.accent;
+    merged.themeId = OstendoThemes.resolveThemeId(merged.themeBase, merged.themeAccent);
+    return merged;
+  }
+
   async function loadSettings() {
     const res = await bg({ type: 'getSettings' });
     if (res?.ok && res.data) {
-      settings = res.data;
+      settings = normalizeSettings(res.data);
       updateMastheadTooltip();
       syncFeedBadgesState();
     }
   }
 
   function updateSettingsPatch(patch) {
-    settings = {
+    settings = normalizeSettings({
       ...settings,
       ...patch,
       shortcut: patch.shortcut ? { ...settings.shortcut, ...patch.shortcut } : settings.shortcut,
-    };
-    bg({ type: 'saveSettings', patch });
+    });
+    bg({
+      type: 'saveSettings',
+      patch: {
+        ...patch,
+        themeBase: settings.themeBase,
+        themeAccent: settings.themeAccent,
+        themeId: settings.themeId,
+      },
+    });
   }
 
-  // ---------- Utility Helpers ----------
+  // ---------- Utility & DOM Extractors ----------
 
   function videoIdFromHref(href) {
     try {
@@ -97,20 +117,27 @@
     return '';
   }
 
+  function hasVerifiedBadge(root) {
+    if (!root) return false;
+    return Boolean(
+      root.querySelector(
+        '.badge-style-type-verified, .badge-style-type-verified-artist, ' +
+          'ytd-badge-supported-renderer [aria-label*="Verified" i], ' +
+          '[aria-label*="Verified" i] svg, span[aria-label*="Verified" i]'
+      )
+    );
+  }
+
   function channelHeaderInfo() {
     const name =
       cleanText(document.querySelector('yt-page-header-view-model h1')) ||
       cleanText(document.querySelector('#channel-header #channel-name #text')) ||
       cleanText(document.querySelector('ytd-c4-tabbed-header-renderer #channel-name #text'));
-    const avatar = firstImgSrc(document, [
-      'yt-page-header-view-model yt-avatar-shape img',
-      'yt-decorated-avatar-view-model img',
-      '#channel-header #avatar img',
-    ]);
-    return { name, avatar };
+    const verified = hasVerifiedBadge(
+      document.querySelector('yt-page-header-view-model, #channel-header')
+    );
+    return { name, verified };
   }
-
-  // ---------- YouTube DOM Extractors ----------
 
   function extractVideoCard(card) {
     const links = [...card.querySelectorAll(VIDEO_LINK)];
@@ -143,19 +170,12 @@
       cleanText(
         card.querySelector('.yt-content-metadata-view-model-wiz__metadata-row:first-child')
       );
+    let verified = hasVerifiedBadge(card);
 
-    let avatarUrl = firstImgSrc(card, [
-      '#avatar img',
-      'yt-avatar-shape img',
-      'yt-decorated-avatar-view-model img',
-      'a#avatar-link img',
-      '#channel-thumbnail img',
-    ]);
-
-    if (!channelName || !avatarUrl) {
+    if (!channelName) {
       const ch = channelHeaderInfo();
-      if (!channelName) channelName = ch.name;
-      if (!avatarUrl) avatarUrl = ch.avatar;
+      channelName = ch.name;
+      verified = verified || ch.verified;
     }
 
     const durationText =
@@ -164,7 +184,6 @@
       cleanText(card.querySelector('.yt-badge-shape__text')) ||
       cleanText(card.querySelector('.badge-style-type-simple'));
 
-    // Parse views & relative age from metadata spans
     let viewsText = '';
     let ageText = '';
     const metaNodes = card.querySelectorAll(
@@ -177,7 +196,6 @@
       else if (!ageText && AGE_RE.test(t)) ageText = t;
     }
 
-    // Fallback scan for views/age if YouTube changed class names
     if (!viewsText || !ageText) {
       const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -202,7 +220,7 @@
       videoId,
       title,
       channelName,
-      avatarUrl,
+      verified,
       thumbnailUrl,
       durationText: /^\d+:\d+/.test(durationText) ? durationText : '',
       viewsText,
@@ -220,10 +238,7 @@
     const channelName =
       cleanText(meta.querySelector('#owner ytd-channel-name #text')) ||
       cleanText(meta.querySelector('ytd-channel-name #text'));
-    const avatarUrl = firstImgSrc(meta, [
-      '#owner #avatar img',
-      'ytd-video-owner-renderer img',
-    ]);
+    const verified = hasVerifiedBadge(meta.querySelector('#owner') || meta);
 
     let viewsText = '';
     let ageText = '';
@@ -232,7 +247,11 @@
       const t = cleanText(s);
       if (!t || t.length > 48) continue;
       if (!viewsText && VIEWS_RE.test(t)) viewsText = t;
-      else if (!ageText && (AGE_RE.test(t) || /\b(20\d\d|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/i.test(t))) {
+      else if (
+        !ageText &&
+        (AGE_RE.test(t) ||
+          /\b(20\d\d|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b/i.test(t))
+      ) {
         ageText = t;
       }
     }
@@ -249,7 +268,7 @@
       videoId,
       title,
       channelName,
-      avatarUrl,
+      verified,
       thumbnailUrl: videoId ? `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg` : '',
       durationText,
       viewsText,
@@ -274,9 +293,12 @@
       cleanText(el.querySelector('#published-time-text'));
     const textEl = el.querySelector('#content-text');
     const text = (textEl?.innerText || textEl?.textContent || '').trim();
-    const likes = cleanText(el.querySelector('#vote-count-middle'));
+    const isOwner = Boolean(
+      el.querySelector('#author-comment-badge ytd-author-comment-badge-renderer, ytd-author-comment-badge-renderer')
+    );
+    const verified = hasVerifiedBadge(el);
     if (!author && !text) return null;
-    return { author, authorAvatarUrl, publishedText, text, likes };
+    return { author, authorAvatarUrl, publishedText, text, isOwner, verified };
   }
 
   function extractCommentThread(threadEl) {
@@ -302,6 +324,10 @@
   function captureVideoFrame() {
     const video = document.querySelector('video.html5-main-video');
     if (!video || !video.videoWidth || !video.videoHeight) return null;
+    // Pause video on frame capture, matching Ostendo's behavior
+    try {
+      if (!video.paused) video.pause();
+    } catch {}
     try {
       const maxW = 1920;
       const scale = Math.min(1, maxW / video.videoWidth);
@@ -324,7 +350,7 @@
     }
   }
 
-  // ---------- Masthead Button ----------
+  // ---------- Masthead Eye Button ----------
 
   function shortcutLabel() {
     return settings?.shortcut?.label || 'Ctrl+D';
@@ -333,7 +359,7 @@
   function updateMastheadTooltip() {
     const btn = document.getElementById('oc-masthead-btn');
     if (btn) {
-      btn.title = `Outlier Collector – Capture YouTube Card (${shortcutLabel()})`;
+      btn.title = `Outlier Collector – Capture (${shortcutLabel()})`;
     }
   }
 
@@ -347,13 +373,13 @@
     const btn = document.createElement('button');
     btn.id = 'oc-masthead-btn';
     btn.type = 'button';
-    btn.title = `Outlier Collector – Capture YouTube Card (${shortcutLabel()})`;
-    btn.setAttribute('aria-label', 'Capture YouTube card with Outlier Collector');
+    btn.title = `Outlier Collector – Capture (${shortcutLabel()})`;
+    btn.setAttribute('aria-label', 'Toggle Outlier Collector capture mode');
     btn.innerHTML = `
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M2.2 12s3.7-6.5 9.8-6.5S21.8 12 21.8 12s-3.7 6.5-9.8 6.5S2.2 12 2.2 12Z"/>
-        <circle cx="12" cy="12" r="3.2" fill="#1e9e5a" stroke="currentColor" stroke-width="1.6"/>
-        <circle cx="19.2" cy="5.2" r="2.2" fill="#d62d4a" stroke="none"/>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2.2 12s3.7-6.4 9.8-6.4S21.8 12 21.8 12s-3.7 6.4-9.8 6.4S2.2 12 2.2 12Z"/>
+        <circle cx="12" cy="12" r="3.4"/>
+        <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>
       </svg>
     `;
     btn.addEventListener('click', (e) => {
@@ -361,7 +387,10 @@
       e.stopPropagation();
       toggleCaptureMode();
     });
-    container.prepend(btn);
+    // Place immediately beside the profile avatar (matching Ostendo)
+    const avatarBtn = container.querySelector('ytd-topbar-menu-button-renderer:last-of-type');
+    if (avatarBtn) container.insertBefore(btn, avatarBtn);
+    else container.appendChild(btn);
   }
 
   // ---------- Capture Mode Overlay ----------
@@ -420,7 +449,8 @@
     barHostEl?.remove();
     barHostEl = document.createElement('div');
     barHostEl.id = 'oc-capture-bar-host';
-    barHostEl.style.cssText = 'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483646;';
+    barHostEl.style.cssText =
+      'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483646;';
     const shadow = barHostEl.attachShadow({ mode: 'open' });
     const isWatch = location.pathname === '/watch' && !!videoIdFromHref(location.href);
 
@@ -430,56 +460,42 @@
           display: flex;
           align-items: center;
           gap: 10px;
-          padding: 9px 14px;
-          border-radius: 999px;
-          background: rgba(16, 19, 27, 0.94);
-          border: 1px solid rgba(255, 255, 255, 0.14);
-          box-shadow: 0 14px 40px rgba(0, 0, 0, 0.55);
-          color: #f8fafc;
-          font: 600 13px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+          padding: 8px 14px;
+          border-radius: 14px;
+          background: rgba(20, 20, 20, 0.92);
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          box-shadow: 0 14px 38px rgba(0, 0, 0, 0.55);
+          color: #ffffff;
+          font: 500 13px/1.2 Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
           backdrop-filter: blur(12px);
           cursor: default;
         }
-        .dot {
-          width: 9px;
-          height: 9px;
-          border-radius: 50%;
-          background: #22c55e;
-          box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.28);
-          flex-shrink: 0;
-        }
-        .hint { color: #cbd5e1; font-weight: 500; white-space: nowrap; }
+        .hint { color: #d4d4d8; white-space: nowrap; }
         .btn {
-          border: 1px solid rgba(255, 255, 255, 0.14);
+          border: 1px solid rgba(255, 255, 255, 0.16);
           background: rgba(255, 255, 255, 0.08);
           color: #ffffff;
           padding: 6px 11px;
-          border-radius: 999px;
-          font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+          border-radius: 9px;
+          font: 500 12px/1 inherit;
           cursor: pointer;
-          transition: background 0.14s ease, transform 0.12s ease;
+          transition: background 0.14s ease;
           white-space: nowrap;
         }
-        .btn:hover { background: rgba(255, 255, 255, 0.16); }
-        .btn-accent {
-          background: #1e9e5a;
-          border-color: rgba(130, 238, 178, 0.38);
-        }
-        .btn-accent:hover { background: #19874c; }
+        .btn:hover { background: rgba(255, 255, 255, 0.18); }
         .btn-close {
           background: transparent;
           border-color: transparent;
-          color: #94a3b8;
+          color: #a1a1aa;
           padding: 5px 8px;
         }
-        .btn-close:hover { color: #ffffff; background: rgba(255,255,255,0.08); }
+        .btn-close:hover { color: #ffffff; background: rgba(255, 255, 255, 0.1); }
       </style>
       <div class="bar">
-        <span class="dot"></span>
-        <span class="hint">Click a video card${isWatch ? ', comment, or player' : ''} to capture</span>
+        <span class="hint">Click any video${isWatch ? ', comment, or player' : ''} to capture</span>
         ${
           isWatch
-            ? `<button class="btn btn-accent" id="oc-bar-tile">Current Video Tile</button>
+            ? `<button class="btn" id="oc-bar-tile">Current Video Tile</button>
                <button class="btn" id="oc-bar-frame">Video Frame</button>`
             : ''
         }
@@ -511,17 +527,17 @@
     if (node.closest('#oc-capture-bar-host, #oc-modal-host, #oc-masthead-btn')) return null;
 
     const comment = node.closest(COMMENT_SEL);
-    if (comment) return { kind: 'comment', el: comment, label: 'Capture Comment Card' };
+    if (comment) return { kind: 'comment', el: comment, label: 'Capture Comment Tile' };
 
     const card = node.closest(CARD_SEL);
     if (card && card.querySelector(VIDEO_LINK)) {
-      return { kind: 'video', el: card, label: 'Capture Video Tile + Outlier' };
+      return { kind: 'video', el: card, label: 'Capture Video Tile' };
     }
 
     if (location.pathname === '/watch') {
       const player = node.closest(PLAYER_SEL);
       if (player && document.querySelector('video.html5-main-video')) {
-        return { kind: 'player', el: player, label: 'Capture Video Frame' };
+        return { kind: 'player', el: player, label: 'Capture Video Screenshot' };
       }
     }
     return null;
@@ -584,7 +600,20 @@
     }
   }
 
-  // ---------- Card Editor Modal (Shadow DOM) ----------
+  // ---------- Exact Ostendo Floating Editor Shell (Shadow DOM) ----------
+
+  const ICONS = {
+    copy: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    download: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
+    bulb: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.2 1.1 2.3h5.8c.1-1.1.5-1.8 1.1-2.3A7 7 0 0 0 12 2Z"/></svg>`,
+    shape: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`,
+    clock: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
+    eye: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.7-6.5 10-6.5S22 12 22 12s-3.7 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>`,
+    outlier: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>`,
+    reply: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`,
+    undo: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>`,
+    trash: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>`,
+  };
 
   function closeModal() {
     modalOpen = false;
@@ -592,7 +621,7 @@
     modalHostEl = null;
   }
 
-  function createModalShell(titleText) {
+  function createFloatingShell() {
     closeModal();
     modalOpen = true;
     modalHostEl = document.createElement('div');
@@ -603,364 +632,310 @@
     shadow.innerHTML = `
       <style>
         *, *::before, *::after { box-sizing: border-box; }
-        .overlay {
+        .backdrop {
           position: fixed;
           inset: 0;
           display: flex;
-          align-items: center;
-          justify-content: center;
-          padding: 24px;
-          background: rgba(6, 8, 14, 0.78);
-          backdrop-filter: blur(10px);
-          font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-          color: #f8fafc;
-        }
-        .dialog {
-          width: min(1060px, 96vw);
-          max-height: 92vh;
-          display: flex;
           flex-direction: column;
-          background: #10131c;
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          border-radius: 22px;
-          box-shadow: 0 28px 80px rgba(0, 0, 0, 0.65);
-          overflow: hidden;
-        }
-        .header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          padding: 14px 20px;
-          border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-          background: rgba(255, 255, 255, 0.02);
-        }
-        .title-group {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          min-width: 0;
-        }
-        .brand-dot {
-          width: 10px;
-          height: 10px;
-          border-radius: 50%;
-          background: linear-gradient(135deg, #22c55e, #d62d4a);
-          flex-shrink: 0;
-        }
-        .title {
-          font-size: 15px;
-          font-weight: 700;
-          letter-spacing: -0.01em;
-          white-space: nowrap;
-        }
-        .status-chip {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          padding: 5px 10px;
-          border-radius: 999px;
-          font-size: 12px;
-          font-weight: 600;
-          background: rgba(255, 255, 255, 0.07);
-          color: #cbd5e1;
-          border: 1px solid rgba(255, 255, 255, 0.10);
-          max-width: 360px;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          white-space: nowrap;
-        }
-        .status-chip.clickable {
-          cursor: pointer;
-          color: #fde68a;
-          border-color: rgba(251, 191, 36, 0.35);
-          background: rgba(251, 191, 36, 0.12);
-        }
-        .status-chip.clickable:hover {
-          background: rgba(251, 191, 36, 0.2);
-        }
-        .actions {
-          display: flex;
-          align-items: center;
-          gap: 8px;
-          flex-shrink: 0;
-        }
-        .btn {
-          display: inline-flex;
           align-items: center;
           justify-content: center;
-          gap: 7px;
-          padding: 8px 14px;
-          border-radius: 10px;
-          border: 1px solid rgba(255, 255, 255, 0.12);
-          background: rgba(255, 255, 255, 0.07);
-          color: #f8fafc;
-          font: 600 13px/1 inherit;
-          cursor: pointer;
-          transition: background 0.15s ease, transform 0.1s ease, border-color 0.15s ease;
-        }
-        .btn:hover { background: rgba(255, 255, 255, 0.14); }
-        .btn:active { transform: translateY(1px); }
-        .btn-primary {
-          background: #1e9e5a;
-          border-color: rgba(130, 238, 178, 0.4);
+          gap: 16px;
+          padding: 24px;
+          background: rgba(10, 10, 14, 0.68);
+          backdrop-filter: blur(10px);
+          font-family: Roboto, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
           color: #ffffff;
         }
-        .btn-primary:hover { background: #19874c; }
-        .btn-icon {
-          padding: 8px 10px;
-          color: #94a3b8;
-          background: transparent;
-          border-color: transparent;
-        }
-        .btn-icon:hover { color: #ffffff; background: rgba(255, 255, 255, 0.08); }
-        .body {
-          display: grid;
-          grid-template-columns: 1fr 290px;
-          min-height: 0;
-          flex: 1;
-        }
-        @media (max-width: 820px) {
-          .body { grid-template-columns: 1fr; overflow-y: auto; }
-        }
-        .stage {
+        .top-actions {
           display: flex;
           align-items: center;
           justify-content: center;
-          padding: 26px;
-          background:
-            radial-gradient(circle at 20% 20%, rgba(30, 158, 90, 0.08), transparent 48%),
-            radial-gradient(circle at 80% 80%, rgba(214, 45, 74, 0.07), transparent 48%),
-            #0b0d14;
-          overflow: auto;
+          flex-wrap: wrap;
+          gap: 10px;
+        }
+        .action-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          padding: 10px 18px;
+          border-radius: 12px;
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          background: rgba(20, 20, 20, 0.92);
+          color: #ffffff;
+          font: 500 13.5px/1 inherit;
+          cursor: pointer;
+          box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+          transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+        }
+        .action-pill:hover {
+          background: rgba(38, 38, 38, 0.96);
+          border-color: rgba(255, 255, 255, 0.28);
+        }
+        .action-pill:active { transform: translateY(1px); }
+        .action-pill svg { width: 16px; height: 16px; flex-shrink: 0; }
+        .stage-row {
+          display: flex;
+          align-items: stretch;
+          justify-content: center;
+          gap: 14px;
+          max-width: 96vw;
+        }
+        .rail {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 10px;
+          padding: 4px 0;
+        }
+        .rail-right {
+          justify-content: space-between;
+        }
+        .icon-btn {
+          width: 40px;
+          height: 40px;
+          border-radius: 12px;
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          background: rgba(20, 20, 20, 0.92);
+          color: #e4e4e7;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          cursor: pointer;
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
+          transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+          position: relative;
+        }
+        .icon-btn:hover {
+          background: rgba(42, 42, 42, 0.96);
+          color: #ffffff;
+          border-color: rgba(255, 255, 255, 0.30);
+        }
+        .icon-btn.active {
+          background: #ffffff;
+          color: #141414;
+          border-color: #ffffff;
+        }
+        .icon-btn.dimmed {
+          opacity: 0.45;
+        }
+        .icon-btn:disabled {
+          opacity: 0.32;
+          cursor: not-allowed;
+        }
+        .icon-btn svg { width: 18px; height: 18px; }
+        .accent-rail {
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 8px;
+          padding: 8px 7px;
+          border-radius: 12px;
+          background: rgba(20, 20, 20, 0.92);
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
+        }
+        .accent-dot {
+          width: 22px;
+          height: 22px;
+          border-radius: 50%;
+          border: 2px solid rgba(255, 255, 255, 0.28);
+          cursor: pointer;
+          transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+          padding: 0;
+        }
+        .accent-dot:hover { transform: scale(1.12); }
+        .accent-dot.active {
+          border-color: #ffffff;
+          box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.38);
+        }
+        .canvas-wrap {
+          display: flex;
+          align-items: center;
+          justify-content: center;
           position: relative;
         }
         canvas.preview {
-          max-width: 100%;
+          max-width: min(720px, 76vw);
           max-height: 70vh;
           width: auto;
           height: auto;
-          border-radius: 14px;
-          box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
           display: block;
+          filter: drop-shadow(0 24px 56px rgba(0, 0, 0, 0.65));
+        }
+        canvas.preview.wide {
+          max-width: min(980px, 84vw);
+          max-height: 72vh;
         }
         canvas.preview.drawable {
           cursor: crosshair;
           touch-action: none;
         }
-        .controls {
-          padding: 18px 18px 22px;
-          border-left: 1px solid rgba(255, 255, 255, 0.08);
-          background: #121621;
-          overflow-y: auto;
+        .bottom-bar {
           display: flex;
-          flex-direction: column;
-          gap: 18px;
+          align-items: center;
+          justify-content: center;
+          flex-wrap: wrap;
+          gap: 10px;
         }
-        .section-label {
-          font-size: 11px;
-          font-weight: 700;
-          text-transform: uppercase;
-          letter-spacing: 0.07em;
-          color: #94a3b8;
-          margin-bottom: 8px;
-        }
-        .segmented {
-          display: grid;
-          grid-auto-flow: column;
-          grid-auto-columns: 1fr;
-          gap: 4px;
+        .seg-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
           padding: 4px;
-          border-radius: 10px;
-          background: rgba(255, 255, 255, 0.05);
-          border: 1px solid rgba(255, 255, 255, 0.07);
+          border-radius: 11px;
+          background: rgba(20, 20, 20, 0.92);
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
         }
         .seg-btn {
           border: 0;
           background: transparent;
-          color: #94a3b8;
-          padding: 7px 8px;
-          border-radius: 7px;
-          font: 600 12.5px/1 inherit;
+          color: #a1a1aa;
+          padding: 6px 12px;
+          border-radius: 8px;
+          font: 500 12.5px/1 inherit;
           cursor: pointer;
           transition: background 0.14s ease, color 0.14s ease;
         }
-        .seg-btn:hover { color: #f1f5f9; }
+        .seg-btn:hover { color: #ffffff; }
         .seg-btn.active {
-          background: rgba(255, 255, 255, 0.14);
-          color: #ffffff;
-          box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
-        }
-        .swatches {
-          display: grid;
-          grid-template-columns: repeat(5, 1fr);
-          gap: 9px;
-        }
-        .swatch {
-          height: 36px;
-          border-radius: 10px;
-          border: 2px solid transparent;
-          cursor: pointer;
-          position: relative;
-          transition: transform 0.12s ease, border-color 0.12s ease;
-        }
-        .swatch:hover { transform: scale(1.06); }
-        .swatch.active {
-          border-color: #ffffff;
-          box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.55);
-        }
-        .toggle-row {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 12px;
-          padding: 8px 0;
-        }
-        .toggle-label {
-          font-size: 13px;
-          font-weight: 600;
-          color: #e2e8f0;
-        }
-        .toggle-sub {
-          font-size: 11.5px;
-          color: #94a3b8;
-          margin-top: 2px;
-        }
-        .switch {
-          position: relative;
-          width: 40px;
-          height: 22px;
-          border-radius: 999px;
-          border: 0;
           background: rgba(255, 255, 255, 0.16);
+          color: #ffffff;
+        }
+        .status-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 7px;
+          padding: 7px 12px;
+          border-radius: 11px;
+          background: rgba(20, 20, 20, 0.92);
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          color: #d4d4d8;
+          font-size: 12px;
+          font-weight: 500;
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+        }
+        .status-chip.clickable {
           cursor: pointer;
-          transition: background 0.16s ease;
-          flex-shrink: 0;
-          padding: 0;
+          color: #fde68a;
+          border-color: rgba(251, 191, 36, 0.42);
         }
-        .switch::after {
-          content: '';
-          position: absolute;
-          top: 3px;
-          left: 3px;
-          width: 16px;
-          height: 16px;
-          border-radius: 50%;
-          background: #ffffff;
-          transition: transform 0.16s ease;
+        .status-chip.clickable:hover {
+          background: rgba(36, 30, 18, 0.95);
         }
-        .switch[aria-checked="true"] { background: #1e9e5a; }
-        .switch[aria-checked="true"]::after { transform: translateX(18px); }
-        .switch:disabled { opacity: 0.4; cursor: not-allowed; }
-        .outlier-card {
-          padding: 11px 12px;
-          border-radius: 12px;
-          background: rgba(255, 255, 255, 0.04);
-          border: 1px solid rgba(255, 255, 255, 0.08);
-          display: flex;
-          flex-direction: column;
-          gap: 8px;
-        }
-        .color-dots {
-          display: flex;
+        .draw-toolbar {
+          display: inline-flex;
+          align-items: center;
           gap: 10px;
+          padding: 8px 14px;
+          border-radius: 14px;
+          background: rgba(20, 20, 20, 0.94);
+          border: 1px solid rgba(255, 255, 255, 0.16);
+          box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
         }
-        .color-dot {
-          width: 32px;
-          height: 32px;
-          border-radius: 50%;
-          border: 2.5px solid transparent;
+        .draw-divider {
+          width: 1px;
+          height: 22px;
+          background: rgba(255, 255, 255, 0.14);
+        }
+        .size-btn {
+          width: 30px;
+          height: 30px;
+          border-radius: 8px;
+          border: 1px solid transparent;
+          background: transparent;
+          color: #a1a1aa;
+          font: 700 12px/1 inherit;
           cursor: pointer;
-          transition: transform 0.12s ease;
         }
-        .color-dot:hover { transform: scale(1.1); }
-        .color-dot.active {
-          border-color: #ffffff;
-          box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+        .size-btn.active {
+          background: rgba(255, 255, 255, 0.16);
+          color: #ffffff;
         }
-        .btn-row {
-          display: flex;
-          gap: 8px;
-        }
-        .btn-row .btn { flex: 1; }
         .toast {
           position: fixed;
           bottom: 24px;
           left: 50%;
-          transform: translateX(-50%) translateY(12px);
-          padding: 10px 16px;
-          border-radius: 999px;
-          background: #1e9e5a;
+          transform: translateX(-50%) translateY(10px);
+          padding: 9px 16px;
+          border-radius: 10px;
+          background: rgba(20, 20, 20, 0.95);
+          border: 1px solid rgba(255, 255, 255, 0.18);
           color: #ffffff;
-          font: 700 13px/1 inherit;
-          box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+          font: 600 12.5px/1 inherit;
+          box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
           opacity: 0;
           pointer-events: none;
-          transition: opacity 0.18s ease, transform 0.18s ease;
+          transition: opacity 0.16s ease, transform 0.16s ease;
         }
         .toast.show {
           opacity: 1;
           transform: translateX(-50%) translateY(0);
         }
       </style>
-      <div class="overlay" id="oc-overlay">
-        <div class="dialog" role="dialog" aria-modal="true" aria-label="${titleText}">
-          <div class="header">
-            <div class="title-group">
-              <span class="brand-dot"></span>
-              <span class="title">${titleText}</span>
-              <span class="status-chip" id="oc-status-chip" style="display:none;"></span>
-            </div>
-            <div class="actions">
-              <button class="btn btn-primary" id="oc-copy-btn">Copy Image</button>
-              <button class="btn" id="oc-download-btn">Download PNG</button>
-              <button class="btn btn-icon" id="oc-close-btn" title="Close (Esc)">✕</button>
-            </div>
-          </div>
-          <div class="body">
-            <div class="stage">
-              <canvas class="preview" id="oc-canvas"></canvas>
-            </div>
-            <div class="controls" id="oc-controls"></div>
-          </div>
+      <div class="backdrop" id="oc-backdrop">
+        <div class="top-actions">
+          <button class="action-pill" id="oc-copy-btn" type="button">
+            ${ICONS.copy}
+            <span>Copy To Clipboard</span>
+          </button>
+          <button class="action-pill" id="oc-download-btn" type="button">
+            ${ICONS.download}
+            <span>Download Image</span>
+          </button>
         </div>
+
+        <div class="stage-row">
+          <div class="rail rail-left" id="oc-left-rail"></div>
+          <div class="canvas-wrap">
+            <canvas class="preview" id="oc-canvas"></canvas>
+          </div>
+          <div class="rail rail-right" id="oc-right-rail"></div>
+        </div>
+
+        <div class="bottom-bar" id="oc-bottom-bar"></div>
         <div class="toast" id="oc-toast"></div>
       </div>
     `;
 
-    shadow.getElementById('oc-close-btn').addEventListener('click', closeModal);
-    shadow.getElementById('oc-overlay').addEventListener('click', (e) => {
-      if (e.target.id === 'oc-overlay') closeModal();
+    shadow.getElementById('oc-backdrop').addEventListener('click', (e) => {
+      if (e.target.id === 'oc-backdrop') closeModal();
     });
 
     document.body.appendChild(modalHostEl);
 
     const canvas = shadow.getElementById('oc-canvas');
-    const controls = shadow.getElementById('oc-controls');
-    const statusChip = shadow.getElementById('oc-status-chip');
-    const toastEl = shadow.getElementById('oc-toast');
+    const leftRail = shadow.getElementById('oc-left-rail');
+    const rightRail = shadow.getElementById('oc-right-rail');
+    const bottomBar = shadow.getElementById('oc-bottom-bar');
     const copyBtn = shadow.getElementById('oc-copy-btn');
     const downloadBtn = shadow.getElementById('oc-download-btn');
+    const toastEl = shadow.getElementById('oc-toast');
 
     let toastTimer = null;
     function showToast(msg, isError = false) {
       toastEl.textContent = msg;
-      toastEl.style.background = isError ? '#dc2626' : '#1e9e5a';
+      toastEl.style.borderColor = isError ? 'rgba(239,68,68,0.6)' : 'rgba(255,255,255,0.2)';
       toastEl.classList.add('show');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2200);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2000);
     }
 
     async function copyCanvas() {
       try {
         const blob = await OstendoRenderer.canvasToBlob(canvas);
         await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
-        const prev = copyBtn.textContent;
-        copyBtn.textContent = '✓ Copied!';
-        showToast('Copied crisp PNG to clipboard');
-        setTimeout(() => {
-          if (copyBtn.isConnected) copyBtn.textContent = prev;
-        }, 1600);
+        const label = copyBtn.querySelector('span');
+        const prev = label.textContent;
+        label.textContent = 'Copied!';
+        showToast('Copied PNG to clipboard');
+        if (settings.dismissAfterExport) {
+          setTimeout(closeModal, 350);
+        } else {
+          setTimeout(() => {
+            if (label.isConnected) label.textContent = prev;
+          }, 1400);
+        }
       } catch (err) {
         showToast(`Clipboard blocked: ${err.message}`, true);
       }
@@ -978,22 +953,23 @@
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
         showToast(`Saved ${filename}`);
+        if (settings.dismissAfterExport) {
+          setTimeout(closeModal, 350);
+        }
       } catch (err) {
         showToast(`Download failed: ${err.message}`, true);
       }
     }
 
-    return { shadow, canvas, controls, statusChip, copyBtn, downloadBtn, copyCanvas, downloadCanvas };
+    return { shadow, canvas, leftRail, rightRail, bottomBar, copyBtn, downloadBtn, copyCanvas, downloadCanvas };
   }
 
-  function updateStatusChip(chip, outlier) {
+  function renderStatusChip(chip, outlier) {
     if (!chip) return;
-    chip.style.display = 'inline-flex';
     chip.classList.remove('clickable');
     chip.onclick = null;
-
     if (!outlier || outlier.status === 'loading') {
-      chip.textContent = 'Calculating outlier score…';
+      chip.textContent = 'Calculating outlier…';
       return;
     }
     if (outlier.status === 'no_key') {
@@ -1004,180 +980,211 @@
     }
     if (outlier.score == null) {
       chip.textContent = outlier.format
-        ? `No baseline (${outlier.sample || 0}/3 mature ${outlier.format === 'short' ? 'Shorts' : 'videos'})`
-        : 'Outlier score unavailable';
+        ? `No baseline (${outlier.sample || 0}/3 mature ${outlier.format === 'short' ? 'Shorts' : 'vids'})`
+        : 'Outlier unavailable';
       return;
     }
     const scoreTxt = OutlierMath.formatScore(outlier.score, outlier.cachedAt);
-    const medTxt = outlier.median != null ? `${OutlierMath.formatCompact(outlier.median)} med` : '';
-    const sampleTxt = outlier.sample ? ` • ${outlier.sample} vids` : '';
-    const tierCol = OutlierMath.tierStyle(outlier.score).bg;
-    chip.innerHTML = `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${tierCol};"></span> <b>${scoreTxt}</b> ${medTxt ? `(${medTxt}${sampleTxt})` : ''}`;
+    const medTxt = outlier.median != null ? `vs ${OutlierMath.formatCompact(outlier.median)} med` : '';
+    const dotCol = OutlierMath.tierStyle(outlier.score).bg;
+    chip.innerHTML = `<span style="width:8px;height:8px;border-radius:50%;background:${dotCol};display:inline-block;"></span><b>${scoreTxt}</b><span>${medTxt}</span>`;
   }
 
-  // ---------- 1. Thumbnail Tile Card Editor ----------
+  // ---------- 1. Floating Ostendo Thumbnail Tile Editor ----------
 
   async function openTileEditor(initialData) {
-    const shell = createModalShell('Thumbnail Tile Card');
+    const shell = createFloatingShell();
     const state = {
       variant: settings.variant || 'full',
-      themeId: settings.themeId || 'dark',
+      themeBase: settings.themeBase || 'dark',
+      themeAccent: settings.themeAccent || 'neutral',
       showDuration: settings.showDuration !== false,
-      metaMode: settings.metaMode || 'both',
+      metaMode: settings.metaMode || 'views',
       showOutlier: settings.showOutlier !== false,
-      outlierStyle: settings.outlierStyle || 'detailed',
+      outlierStyle: settings.outlierStyle || 'compact',
+      exportResolution: settings.exportResolution || 'M',
     };
 
     const cardData = {
       ...initialData,
       thumbnailDataUrl: null,
-      avatarDataUrl: null,
       outlier: initialData.videoId
         ? scoreCache.get(initialData.videoId) || { status: 'loading' }
         : { status: 'unavailable', score: null },
     };
 
-    const rerender = () => {
-      if (!modalOpen) return;
-      updateStatusChip(shell.statusChip, cardData.outlier);
-      OstendoRenderer.renderTileCard(shell.canvas, cardData, state);
-    };
+    // Left rail: Ostendo Lightbulb (Dark/Light) + 5 accent color dots
+    const bulbBtn = document.createElement('button');
+    bulbBtn.type = 'button';
+    bulbBtn.className = 'icon-btn';
+    bulbBtn.innerHTML = ICONS.bulb;
+    bulbBtn.title = 'Switch Dark / Light theme';
+    bulbBtn.addEventListener('click', () => {
+      state.themeBase = state.themeBase === 'dark' ? 'light' : 'dark';
+      updateSettingsPatch({ themeBase: state.themeBase });
+      syncUI();
+      rerender();
+    });
 
-    // Build Ostendo controls
-    shell.controls.innerHTML = `
-      <div>
-        <div class="section-label">Card Shape</div>
-        <div class="segmented" id="oc-variant">
-          <button class="seg-btn" data-val="full">Full</button>
-          <button class="seg-btn" data-val="slim">Slim</button>
-          <button class="seg-btn" data-val="raw">Raw</button>
-        </div>
-      </div>
-
-      <div id="oc-theme-section">
-        <div class="section-label">Color Theme (10)</div>
-        <div class="swatches" id="oc-themes"></div>
-      </div>
-
-      <div id="oc-meta-section">
-        <div class="section-label">Metadata</div>
-        <div class="segmented" id="oc-meta-mode">
-          <button class="seg-btn" data-val="views">Views</button>
-          <button class="seg-btn" data-val="age">Age</button>
-          <button class="seg-btn" data-val="both">Both</button>
-        </div>
-        <div class="toggle-row" style="margin-top:8px;">
-          <div>
-            <div class="toggle-label">Video Length</div>
-            <div class="toggle-sub">Duration pill on thumbnail</div>
-          </div>
-          <button class="switch" id="oc-toggle-duration" role="switch" aria-checked="true"></button>
-        </div>
-      </div>
-
-      <div id="oc-outlier-section" class="outlier-card">
-        <div class="toggle-row" style="padding:0;">
-          <div>
-            <div class="toggle-label">Outlier Indicator</div>
-            <div class="toggle-sub">Views ÷ channel median</div>
-          </div>
-          <button class="switch" id="oc-toggle-outlier" role="switch" aria-checked="true"></button>
-        </div>
-        <div class="segmented" id="oc-outlier-style">
-          <button class="seg-btn" data-val="compact">Compact</button>
-          <button class="seg-btn" data-val="detailed">Detailed</button>
-        </div>
-      </div>
-    `;
-
-    const themesEl = shell.controls.querySelector('#oc-themes');
-    for (const theme of OstendoThemes.TILE_THEMES) {
-      const btn = document.createElement('button');
-      btn.className = 'swatch';
-      btn.dataset.id = theme.id;
-      btn.title = theme.name;
-      btn.style.background = `linear-gradient(135deg, ${theme.swatch[0]}, ${theme.swatch[1]})`;
-      btn.addEventListener('click', () => {
-        state.themeId = theme.id;
-        updateSettingsPatch({ themeId: theme.id });
-        syncControlsUI();
+    const accentRail = document.createElement('div');
+    accentRail.className = 'accent-rail';
+    const accentBtns = OstendoThemes.ACCENT_OPTIONS.map((opt) => {
+      const dot = document.createElement('button');
+      dot.type = 'button';
+      dot.className = 'accent-dot';
+      dot.dataset.accent = opt.id;
+      dot.addEventListener('click', () => {
+        state.themeAccent = opt.id;
+        updateSettingsPatch({ themeAccent: opt.id });
+        syncUI();
         rerender();
       });
-      themesEl.appendChild(btn);
-    }
+      accentRail.appendChild(dot);
+      return { opt, dot };
+    });
 
-    function bindSegmented(containerId, key) {
-      const el = shell.controls.querySelector(`#${containerId}`);
-      el.querySelectorAll('.seg-btn').forEach((btn) => {
-        btn.addEventListener('click', () => {
-          state[key] = btn.dataset.val;
-          updateSettingsPatch({ [key]: state[key] });
-          syncControlsUI();
-          rerender();
-        });
-      });
-    }
+    shell.leftRail.append(bulbBtn, accentRail);
 
-    bindSegmented('oc-variant', 'variant');
-    bindSegmented('oc-meta-mode', 'metaMode');
-    bindSegmented('oc-outlier-style', 'outlierStyle');
+    // Right rail: Ostendo Shape (Full/Slim), Clock (Length), Eye (Views/Age/None), Outlier Spark
+    const shapeBtn = document.createElement('button');
+    shapeBtn.type = 'button';
+    shapeBtn.className = 'icon-btn';
+    shapeBtn.innerHTML = ICONS.shape;
+    shapeBtn.title = 'Toggle Full / Slim shape';
+    shapeBtn.addEventListener('click', () => {
+      state.variant = state.variant === 'slim' ? 'full' : 'slim';
+      updateSettingsPatch({ variant: state.variant });
+      syncUI();
+      rerender();
+    });
 
-    const durSwitch = shell.controls.querySelector('#oc-toggle-duration');
-    durSwitch.addEventListener('click', () => {
+    const clockBtn = document.createElement('button');
+    clockBtn.type = 'button';
+    clockBtn.className = 'icon-btn';
+    clockBtn.innerHTML = ICONS.clock;
+    clockBtn.title = 'Show / Hide video length';
+    clockBtn.addEventListener('click', () => {
       state.showDuration = !state.showDuration;
       updateSettingsPatch({ showDuration: state.showDuration });
-      syncControlsUI();
+      syncUI();
       rerender();
     });
 
-    const outlierSwitch = shell.controls.querySelector('#oc-toggle-outlier');
-    outlierSwitch.addEventListener('click', () => {
-      state.showOutlier = !state.showOutlier;
-      updateSettingsPatch({ showOutlier: state.showOutlier });
-      syncControlsUI();
+    const META_CYCLE = ['views', 'age', 'both', 'none'];
+    const eyeBtn = document.createElement('button');
+    eyeBtn.type = 'button';
+    eyeBtn.className = 'icon-btn';
+    eyeBtn.innerHTML = ICONS.eye;
+    eyeBtn.title = 'Cycle highlight: Views → Age → Both → None';
+    eyeBtn.addEventListener('click', () => {
+      const idx = META_CYCLE.indexOf(state.metaMode);
+      state.metaMode = META_CYCLE[(idx + 1) % META_CYCLE.length];
+      updateSettingsPatch({ metaMode: state.metaMode });
+      syncUI();
       rerender();
     });
 
-    function syncControlsUI() {
-      shell.controls.querySelectorAll('#oc-variant .seg-btn').forEach((b) => {
-        b.classList.toggle('active', b.dataset.val === state.variant);
-      });
-      shell.controls.querySelectorAll('#oc-meta-mode .seg-btn').forEach((b) => {
-        b.classList.toggle('active', b.dataset.val === state.metaMode);
-      });
-      shell.controls.querySelectorAll('#oc-outlier-style .seg-btn').forEach((b) => {
-        b.classList.toggle('active', b.dataset.val === state.outlierStyle);
-      });
-      shell.controls.querySelectorAll('#oc-themes .swatch').forEach((b) => {
-        b.classList.toggle('active', b.dataset.id === state.themeId);
-      });
-      durSwitch.setAttribute('aria-checked', String(state.showDuration));
-      outlierSwitch.setAttribute('aria-checked', String(state.showOutlier));
-
-      const isRaw = state.variant === 'raw';
-      for (const sel of ['#oc-theme-section', '#oc-meta-section', '#oc-outlier-section']) {
-        const sec = shell.controls.querySelector(sel);
-        sec.style.opacity = isRaw ? '0.35' : '1';
-        sec.style.pointerEvents = isRaw ? 'none' : 'auto';
+    const outlierBtn = document.createElement('button');
+    outlierBtn.type = 'button';
+    outlierBtn.className = 'icon-btn';
+    outlierBtn.innerHTML = ICONS.outlier;
+    outlierBtn.title = 'Cycle Outlier badge: Compact → Detailed → Hidden';
+    outlierBtn.addEventListener('click', () => {
+      if (!state.showOutlier) {
+        state.showOutlier = true;
+        state.outlierStyle = 'compact';
+      } else if (state.outlierStyle === 'compact') {
+        state.outlierStyle = 'detailed';
+      } else {
+        state.showOutlier = false;
       }
-      shell.controls.querySelector('#oc-outlier-style').style.display = state.showOutlier
-        ? 'grid'
-        : 'none';
+      updateSettingsPatch({ showOutlier: state.showOutlier, outlierStyle: state.outlierStyle });
+      syncUI();
+      rerender();
+    });
+
+    shell.rightRail.append(shapeBtn, clockBtn, eyeBtn, outlierBtn);
+
+    // Bottom bar: Ostendo Thumb | Tile toggle + Outlier status chip
+    const modeSeg = document.createElement('div');
+    modeSeg.className = 'seg-pill';
+    modeSeg.innerHTML = `
+      <button class="seg-btn" data-mode="raw" type="button">Thumb</button>
+      <button class="seg-btn" data-mode="tile" type="button">Tile</button>
+    `;
+    let lastTileVariant = state.variant === 'raw' ? 'full' : state.variant;
+    modeSeg.querySelectorAll('.seg-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (btn.dataset.mode === 'raw') {
+          if (state.variant !== 'raw') lastTileVariant = state.variant;
+          state.variant = 'raw';
+        } else {
+          state.variant = lastTileVariant;
+        }
+        updateSettingsPatch({ variant: state.variant });
+        syncUI();
+        rerender();
+      });
+    });
+
+    const statusChip = document.createElement('div');
+    statusChip.className = 'status-chip';
+    shell.bottomBar.append(modeSeg, statusChip);
+
+    function syncUI() {
+      const isRaw = state.variant === 'raw';
+      shell.leftRail.style.visibility = isRaw ? 'hidden' : 'visible';
+      shell.rightRail.style.visibility = isRaw ? 'hidden' : 'visible';
+
+      bulbBtn.classList.toggle('active', state.themeBase === 'light');
+      for (const { opt, dot } of accentBtns) {
+        dot.style.background = state.themeBase === 'light' ? opt.dotLight : opt.dotDark;
+        dot.title = `${state.themeBase === 'light' ? 'Light' : 'Dark'} – ${
+          state.themeBase === 'light' ? opt.nameLight : opt.nameDark
+        }`;
+        dot.classList.toggle('active', state.themeAccent === opt.id);
+      }
+
+      shapeBtn.classList.toggle('active', state.variant === 'slim');
+      shapeBtn.title = `Shape: ${state.variant === 'slim' ? 'Slim' : 'Full'} (click to switch)`;
+
+      clockBtn.classList.toggle('dimmed', !state.showDuration);
+      clockBtn.title = `Video length: ${state.showDuration ? 'Shown' : 'Hidden'}`;
+
+      eyeBtn.classList.toggle('dimmed', state.metaMode === 'none');
+      eyeBtn.title = `Highlight: ${state.metaMode.toUpperCase()} (click to cycle)`;
+
+      outlierBtn.classList.toggle('dimmed', !state.showOutlier);
+      outlierBtn.classList.toggle('active', state.showOutlier && state.outlierStyle === 'detailed');
+      outlierBtn.title = state.showOutlier
+        ? `Outlier badge: ${state.outlierStyle === 'detailed' ? 'Detailed' : 'Compact'} (click to cycle)`
+        : 'Outlier badge: Hidden (click to enable)';
+
+      modeSeg.querySelectorAll('.seg-btn').forEach((b) => {
+        b.classList.toggle('active', isRaw ? b.dataset.mode === 'raw' : b.dataset.mode === 'tile');
+      });
     }
 
-    syncControlsUI();
+    const rerender = () => {
+      if (!modalOpen) return;
+      renderStatusChip(statusChip, cardData.outlier);
+      OstendoRenderer.renderTileCard(shell.canvas, cardData, {
+        ...state,
+        themeId: OstendoThemes.resolveThemeId(state.themeBase, state.themeAccent),
+      });
+    };
+
+    syncUI();
     rerender();
 
     shell.copyBtn.addEventListener('click', shell.copyCanvas);
     shell.downloadBtn.addEventListener('click', () => {
       const id = cardData.videoId || 'youtube-tile';
-      shell.downloadCanvas(`outlier-card-${id}-${state.variant}.png`);
+      shell.downloadCanvas(`ostendo-outlier-${id}-${state.variant}.png`);
     });
 
-    // Fetch CORS-free high-res thumbnail, channel avatar, and Outlier Tracker score in parallel!
-    const [thumbRes, avatarRes, outlierRes] = await Promise.all([
+    const [thumbRes, outlierRes] = await Promise.all([
       bg({ type: 'fetchThumbnail', videoId: cardData.videoId, fallbackUrl: cardData.thumbnailUrl }),
-      cardData.avatarUrl ? bg({ type: 'fetchImage', url: cardData.avatarUrl }) : Promise.resolve(null),
       cardData.videoId ? bg({ type: 'cardOutlier', videoId: cardData.videoId }) : Promise.resolve(null),
     ]);
 
@@ -1185,16 +1192,12 @@
     if (thumbRes?.ok && thumbRes.data?.dataUrl) {
       cardData.thumbnailDataUrl = thumbRes.data.dataUrl;
     }
-    if (avatarRes?.ok && avatarRes.data) {
-      cardData.avatarDataUrl = avatarRes.data;
-    }
     if (outlierRes?.ok && outlierRes.data) {
       const od = outlierRes.data;
       cardData.outlier = od;
       if (od.status === 'ready' || od.status === 'no_baseline') {
         scoreCache.set(cardData.videoId, od);
       }
-      // Enrich any missing DOM fields from YouTube Data API v3
       if (od.video) {
         if (!cardData.title || cardData.title === 'Untitled Video') cardData.title = od.video.title;
         if (!cardData.channelName) cardData.channelName = od.channelTitle || od.video.channelTitle;
@@ -1212,15 +1215,16 @@
     rerender();
   }
 
-  // ---------- 2. Comment Card Editor ----------
+  // ---------- 2. Floating Ostendo Comment Tile Editor ----------
 
   async function openCommentEditor(initialData) {
-    const shell = createModalShell('Comment Card');
+    const shell = createFloatingShell();
     const state = {
       commentTheme: settings.commentTheme || 'dark',
       showReply: settings.showReply !== false && !!initialData.reply,
-      showCommentVideoHeader: settings.showCommentVideoHeader !== false,
       showOutlier: settings.showOutlier !== false,
+      metaMode: settings.metaMode || 'age',
+      exportResolution: settings.exportResolution || 'M',
     };
 
     const commentData = {
@@ -1233,74 +1237,43 @@
       },
     };
 
-    const rerender = () => {
-      if (!modalOpen) return;
-      updateStatusChip(shell.statusChip, commentData.video?.outlier);
-      OstendoRenderer.renderCommentCard(shell.canvas, commentData, state);
-    };
+    // Left rail: Lightbulb (Dark / Light)
+    const bulbBtn = document.createElement('button');
+    bulbBtn.type = 'button';
+    bulbBtn.className = 'icon-btn';
+    bulbBtn.innerHTML = ICONS.bulb;
+    bulbBtn.title = 'Switch Dark / Light comment theme';
+    bulbBtn.addEventListener('click', () => {
+      state.commentTheme = state.commentTheme === 'dark' ? 'light' : 'dark';
+      updateSettingsPatch({ commentTheme: state.commentTheme });
+      syncUI();
+      rerender();
+    });
+    shell.leftRail.append(bulbBtn);
 
-    shell.controls.innerHTML = `
-      <div>
-        <div class="section-label">Comment Theme</div>
-        <div class="segmented" id="oc-comment-theme">
-          <button class="seg-btn" data-val="dark">Dark</button>
-          <button class="seg-btn" data-val="light">Light</button>
-        </div>
-      </div>
-
-      <div class="toggle-row">
-        <div>
-          <div class="toggle-label">Include 1st Reply</div>
-          <div class="toggle-sub">${initialData.reply ? 'Show top reply in thread' : 'Expand replies first to include'}</div>
-        </div>
-        <button class="switch" id="oc-toggle-reply" role="switch" aria-checked="${state.showReply}" ${
-          initialData.reply ? '' : 'disabled'
-        }></button>
-      </div>
-
-      <div class="toggle-row">
-        <div>
-          <div class="toggle-label">Video Header</div>
-          <div class="toggle-sub">Show source video banner</div>
-        </div>
-        <button class="switch" id="oc-toggle-vheader" role="switch" aria-checked="${
-          state.showCommentVideoHeader
-        }"></button>
-      </div>
-
-      <div class="toggle-row">
-        <div>
-          <div class="toggle-label">Outlier Badge</div>
-          <div class="toggle-sub">Show video outlier score</div>
-        </div>
-        <button class="switch" id="oc-toggle-coutlier" role="switch" aria-checked="${
-          state.showOutlier
-        }"></button>
-      </div>
-    `;
-
-    const themeBtns = shell.controls.querySelectorAll('#oc-comment-theme .seg-btn');
-    const replySwitch = shell.controls.querySelector('#oc-toggle-reply');
-    const headerSwitch = shell.controls.querySelector('#oc-toggle-vheader');
-    const outlierSwitch = shell.controls.querySelector('#oc-toggle-coutlier');
-
-    function syncUI() {
-      themeBtns.forEach((b) => b.classList.toggle('active', b.dataset.val === state.commentTheme));
-      replySwitch.setAttribute('aria-checked', String(state.showReply));
-      headerSwitch.setAttribute('aria-checked', String(state.showCommentVideoHeader));
-      outlierSwitch.setAttribute('aria-checked', String(state.showOutlier));
-    }
-
-    themeBtns.forEach((b) => {
-      b.addEventListener('click', () => {
-        state.commentTheme = b.dataset.val;
-        updateSettingsPatch({ commentTheme: state.commentTheme });
-        syncUI();
-        rerender();
-      });
+    // Right rail: Eye (header metric), Reply (toggle 1st reply), Outlier Spark
+    const META_CYCLE = ['age', 'views', 'none'];
+    const eyeBtn = document.createElement('button');
+    eyeBtn.type = 'button';
+    eyeBtn.className = 'icon-btn';
+    eyeBtn.innerHTML = ICONS.eye;
+    eyeBtn.title = 'Cycle header metric: Age → Views → None';
+    eyeBtn.addEventListener('click', () => {
+      const idx = META_CYCLE.indexOf(state.metaMode);
+      state.metaMode = META_CYCLE[(idx + 1) % META_CYCLE.length];
+      syncUI();
+      rerender();
     });
 
-    replySwitch.addEventListener('click', () => {
+    const replyBtn = document.createElement('button');
+    replyBtn.type = 'button';
+    replyBtn.className = 'icon-btn';
+    replyBtn.innerHTML = ICONS.reply;
+    replyBtn.disabled = !initialData.reply;
+    replyBtn.title = initialData.reply
+      ? 'Show / Hide 1st reply'
+      : 'Expand replies on YouTube first to include a reply';
+    replyBtn.addEventListener('click', () => {
       if (!initialData.reply) return;
       state.showReply = !state.showReply;
       updateSettingsPatch({ showReply: state.showReply });
@@ -1308,19 +1281,36 @@
       rerender();
     });
 
-    headerSwitch.addEventListener('click', () => {
-      state.showCommentVideoHeader = !state.showCommentVideoHeader;
-      updateSettingsPatch({ showCommentVideoHeader: state.showCommentVideoHeader });
-      syncUI();
-      rerender();
-    });
-
-    outlierSwitch.addEventListener('click', () => {
+    const outlierBtn = document.createElement('button');
+    outlierBtn.type = 'button';
+    outlierBtn.className = 'icon-btn';
+    outlierBtn.innerHTML = ICONS.outlier;
+    outlierBtn.title = 'Show / Hide video outlier indicator';
+    outlierBtn.addEventListener('click', () => {
       state.showOutlier = !state.showOutlier;
       updateSettingsPatch({ showOutlier: state.showOutlier });
       syncUI();
       rerender();
     });
+
+    shell.rightRail.append(eyeBtn, replyBtn, outlierBtn);
+
+    const statusChip = document.createElement('div');
+    statusChip.className = 'status-chip';
+    shell.bottomBar.append(statusChip);
+
+    function syncUI() {
+      bulbBtn.classList.toggle('active', state.commentTheme === 'light');
+      eyeBtn.classList.toggle('dimmed', state.metaMode === 'none');
+      replyBtn.classList.toggle('dimmed', !state.showReply);
+      outlierBtn.classList.toggle('dimmed', !state.showOutlier);
+    }
+
+    const rerender = () => {
+      if (!modalOpen) return;
+      renderStatusChip(statusChip, commentData.video?.outlier);
+      OstendoRenderer.renderCommentCard(shell.canvas, commentData, state);
+    };
 
     syncUI();
     rerender();
@@ -1328,7 +1318,7 @@
     shell.copyBtn.addEventListener('click', shell.copyCanvas);
     shell.downloadBtn.addEventListener('click', () => {
       const id = commentData.video?.videoId || 'youtube';
-      shell.downloadCanvas(`outlier-comment-${id}.png`);
+      shell.downloadCanvas(`ostendo-comment-${id}.png`);
     });
 
     const [authorRes, replyRes, thumbRes, outlierRes] = await Promise.all([
@@ -1361,87 +1351,90 @@
     rerender();
   }
 
-  // ---------- 3. Video Frame Screenshot + Drawing Editor ----------
+  // ---------- 3. Floating Ostendo Video Screenshot + Drawing Editor ----------
 
   async function openScreenshotEditor(frameData) {
-    const shell = createModalShell(`Video Screenshot${frameData.timestamp ? ` (${frameData.timestamp})` : ''}`);
-    shell.canvas.classList.add('drawable');
+    const shell = createFloatingShell();
+    shell.canvas.classList.add('wide', 'drawable');
 
     const strokes = [];
     let activeStroke = null;
     let brushColor = OstendoThemes.BRUSH_COLORS[0].hex;
     let brushSize = OstendoThemes.BRUSH_SIZES[1].px;
 
-    const rerender = () => {
-      if (!modalOpen) return;
-      OstendoRenderer.renderVideoScreenshot(shell.canvas, frameData, strokes);
-    };
+    const toolbar = document.createElement('div');
+    toolbar.className = 'draw-toolbar';
 
-    shell.controls.innerHTML = `
-      <div>
-        <div class="section-label">Draw Color (4)</div>
-        <div class="color-dots" id="oc-brush-colors"></div>
-      </div>
-
-      <div>
-        <div class="section-label">Brush Size (3)</div>
-        <div class="segmented" id="oc-brush-sizes">
-          ${OstendoThemes.BRUSH_SIZES.map(
-            (s) => `<button class="seg-btn" data-px="${s.px}">${s.name}</button>`
-          ).join('')}
-        </div>
-      </div>
-
-      <div>
-        <div class="section-label">Annotations</div>
-        <div class="btn-row">
-          <button class="btn" id="oc-undo">Undo</button>
-          <button class="btn" id="oc-clear">Clear</button>
-        </div>
-      </div>
-
-      <div class="toggle-sub">Click and drag directly on the video frame to draw highlights or arrows.</div>
-    `;
-
-    const colorWrap = shell.controls.querySelector('#oc-brush-colors');
-    for (const c of OstendoThemes.BRUSH_COLORS) {
+    const colorDots = OstendoThemes.BRUSH_COLORS.map((c) => {
       const dot = document.createElement('button');
-      dot.className = 'color-dot';
+      dot.type = 'button';
+      dot.className = 'accent-dot';
       dot.style.background = c.hex;
       dot.title = c.name;
-      dot.dataset.hex = c.hex;
       dot.addEventListener('click', () => {
         brushColor = c.hex;
-        syncDrawUI();
+        syncUI();
       });
-      colorWrap.appendChild(dot);
-    }
-
-    const sizeBtns = shell.controls.querySelectorAll('#oc-brush-sizes .seg-btn');
-    sizeBtns.forEach((b) => {
-      b.addEventListener('click', () => {
-        brushSize = Number(b.dataset.px);
-        syncDrawUI();
-      });
+      toolbar.appendChild(dot);
+      return { c, dot };
     });
 
-    shell.controls.querySelector('#oc-undo').addEventListener('click', () => {
+    const d1 = document.createElement('div');
+    d1.className = 'draw-divider';
+    toolbar.appendChild(d1);
+
+    const sizeBtns = OstendoThemes.BRUSH_SIZES.map((s) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'size-btn';
+      btn.textContent = s.name;
+      btn.title = `Brush size: ${s.name}`;
+      btn.addEventListener('click', () => {
+        brushSize = s.px;
+        syncUI();
+      });
+      toolbar.appendChild(btn);
+      return { s, btn };
+    });
+
+    const d2 = document.createElement('div');
+    d2.className = 'draw-divider';
+    toolbar.appendChild(d2);
+
+    const undoBtn = document.createElement('button');
+    undoBtn.type = 'button';
+    undoBtn.className = 'icon-btn';
+    undoBtn.style.cssText = 'width:32px;height:32px;border-radius:8px;box-shadow:none;';
+    undoBtn.innerHTML = ICONS.undo;
+    undoBtn.title = 'Undo last stroke';
+    undoBtn.addEventListener('click', () => {
       strokes.pop();
       rerender();
     });
-    shell.controls.querySelector('#oc-clear').addEventListener('click', () => {
+
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'icon-btn';
+    clearBtn.style.cssText = 'width:32px;height:32px;border-radius:8px;box-shadow:none;';
+    clearBtn.innerHTML = ICONS.trash;
+    clearBtn.title = 'Clear drawing';
+    clearBtn.addEventListener('click', () => {
       strokes.length = 0;
       rerender();
     });
 
-    function syncDrawUI() {
-      colorWrap.querySelectorAll('.color-dot').forEach((d) => {
-        d.classList.toggle('active', d.dataset.hex === brushColor);
-      });
-      sizeBtns.forEach((b) => {
-        b.classList.toggle('active', Number(b.dataset.px) === brushSize);
-      });
+    toolbar.append(undoBtn, clearBtn);
+    shell.bottomBar.append(toolbar);
+
+    function syncUI() {
+      colorDots.forEach(({ c, dot }) => dot.classList.toggle('active', c.hex === brushColor));
+      sizeBtns.forEach(({ s, btn }) => btn.classList.toggle('active', s.px === brushSize));
     }
+
+    const rerender = () => {
+      if (!modalOpen) return;
+      OstendoRenderer.renderVideoScreenshot(shell.canvas, frameData, strokes);
+    };
 
     function pointerPoint(e) {
       const rect = shell.canvas.getBoundingClientRect();
@@ -1469,13 +1462,13 @@
       activeStroke = null;
     });
 
-    syncDrawUI();
+    syncUI();
     rerender();
 
     shell.copyBtn.addEventListener('click', shell.copyCanvas);
     shell.downloadBtn.addEventListener('click', () => {
       const id = frameData.videoId || 'youtube-frame';
-      shell.downloadCanvas(`outlier-frame-${id}.png`);
+      shell.downloadCanvas(`ostendo-frame-${id}.png`);
     });
   }
 
@@ -1634,7 +1627,6 @@
     const prefetch = new Set();
     const cards = new Map();
 
-    // Watch page chip
     const watchId = videoIdFromHref(location.href);
     const watchTitle = document.querySelector('ytd-watch-metadata #title h1');
     document.querySelectorAll('.yto-chip').forEach((c) => {
@@ -1846,14 +1838,7 @@
 
   chrome.storage.onChanged.addListener((changes) => {
     if (changes.settings?.newValue) {
-      settings = {
-        ...OstendoThemes.DEFAULT_SETTINGS,
-        ...changes.settings.newValue,
-        shortcut: {
-          ...OstendoThemes.DEFAULT_SETTINGS.shortcut,
-          ...(changes.settings.newValue.shortcut || {}),
-        },
-      };
+      settings = normalizeSettings(changes.settings.newValue);
       updateMastheadTooltip();
       syncFeedBadgesState();
     }
