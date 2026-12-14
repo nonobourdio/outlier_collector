@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Outlier Collector – Settings</title>
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <main class="container">
+      <header class="hero">
+        <img src="../icons/icon-48.png" alt="" class="hero-icon" />
+        <div>
+          <h1>Outlier Collector Settings</h1>
+          <p class="lead">
+            Configure your free YouTube Data API v3 key to power live Outlier Tracker indicators on every captured card.
+          </p>
+        </div>
+      </header>
+
+      <section class="card">
+        <label for="api-key" class="label">YouTube Data API v3 Key</label>
+        <input
+          id="api-key"
+          type="password"
+          placeholder="AIza…"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <div class="btn-row">
+          <button id="btn-save" class="btn btn-primary" type="button">Save &amp; Test</button>
+          <button id="btn-clear" class="btn" type="button">Clear Cached Scores</button>
+          <span id="status" class="status"></span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Outlier Score Tiers</h2>
+        <p class="desc">
+          Powered by the exact format-aware methodology from
+          <a href="https://github.com/Forward-Future/outlier-tracker" target="_blank" rel="noreferrer">Forward-Future/outlier-tracker</a>:
+          <code>views ÷ channel median</code> of the newest 30 uploads (≥2 days old, minimum 3 peers). Shorts (≤3 min) and long-form videos are always evaluated separately.
+        </p>
+        <div class="tiers">
+          <span class="tier" style="background:#3c3c3c;">0.6x &nbsp;Below median (&lt;1x)</span>
+          <span class="tier" style="background:#5a6e8c;">1.4x &nbsp;Above median (1–2x)</span>
+          <span class="tier" style="background:#1e9e5a;">3.2x &nbsp;Outlier (2–5x)</span>
+          <span class="tier" style="background:#e08a00;">6.8x &nbsp;Strong (5–10x)</span>
+          <span class="tier" style="background:#d62d4a;">14x &nbsp;Mega (10x+)</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>Getting a Free YouTube API Key</h2>
+        <ol class="steps">
+          <li>
+            Open
+            <a href="https://console.cloud.google.com/apis/library/youtube.googleapis.com" target="_blank" rel="noreferrer">
+              YouTube Data API v3
+            </a>
+            in Google Cloud Console and click <b>Enable</b> (create a project if prompted).
+          </li>
+          <li>
+            Go to
+            <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noreferrer">
+              Credentials
+            </a>
+            → <b>Create credentials</b> → <b>API key</b>.
+          </li>
+          <li>Optional: restrict the key to <b>YouTube Data API v3</b>.</li>
+          <li>Paste the key above and click <b>Save &amp; Test</b>.</li>
+        </ol>
+        <p class="footnote">
+          Your API key is stored only in Chrome sync storage and sent exclusively to Google’s YouTube Data API.
+          Video stats are cached for 6 hours and channel medians for 24 hours.
+          <span id="version"></span>
+        </p>
+      </section>
+    </main>
+
+    <script src="options.js"></script>
+  </body>
+</html>

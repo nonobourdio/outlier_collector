@@ -1,0 +1,12 @@
+{
+  "name": "outlier-collector",
+  "version": "1.0.0",
+  "description": "Capture beautiful YouTube thumbnail tiles, comments, and annotated video screenshots with integrated Outlier Tracker performance badges.",
+  "private": true,
+  "scripts": {
+    "check": "node --check src/outlier-math.js && node --check src/themes.js && node --check src/card-renderer.js && node --check src/background.js && node --check src/content.js && node --check src/popup.js && node --check src/options.js",
+    "test": "node --test tests/*.test.js",
+    "icons": "python3 scripts/generate_icons.py",
+    "build": "python3 scripts/build.py"
+  }
+}

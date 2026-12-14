@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Outlier Collector</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <img src="../icons/icon-32.png" alt="" class="logo" />
+        <div>
+          <h1>Outlier Collector</h1>
+          <p class="subtitle">Ostendo Capture + Outlier Score</p>
+        </div>
+      </div>
+      <button id="api-pill" class="pill pill-warn" type="button" title="Configure YouTube Data API v3 key">
+        Set API Key
+      </button>
+    </header>
+
+    <section class="actions">
+      <button id="btn-capture" class="btn btn-primary" type="button">
+        Enter Capture Mode
+      </button>
+      <div id="watch-actions" class="watch-actions" hidden>
+        <button id="btn-watch-tile" class="btn" type="button">Current Tile</button>
+        <button id="btn-watch-frame" class="btn" type="button">Video Frame</button>
+      </div>
+      <p id="tab-hint" class="hint" hidden>Open youtube.com to capture tiles, comments, or frames.</p>
+    </section>
+
+    <section class="panel">
+      <div class="section-label">Default Card Shape</div>
+      <div class="segmented" id="variant-seg">
+        <button class="seg-btn" data-val="full" type="button">Full</button>
+        <button class="seg-btn" data-val="slim" type="button">Slim</button>
+        <button class="seg-btn" data-val="raw" type="button">Raw</button>
+      </div>
+
+      <div class="section-label" style="margin-top: 12px;">Default Color Theme</div>
+      <div class="swatches" id="theme-swatches"></div>
+
+      <div class="section-label" style="margin-top: 12px;">Metadata Display</div>
+      <div class="segmented" id="meta-seg">
+        <button class="seg-btn" data-val="views" type="button">Views</button>
+        <button class="seg-btn" data-val="age" type="button">Age</button>
+        <button class="seg-btn" data-val="both" type="button">Both</button>
+      </div>
+
+      <div class="toggle-row">
+        <span>Show video length</span>
+        <button id="toggle-duration" class="switch" role="switch" aria-checked="true" type="button"></button>
+      </div>
+
+      <div class="toggle-row">
+        <span>Outlier indicator on card</span>
+        <button id="toggle-outlier" class="switch" role="switch" aria-checked="true" type="button"></button>
+      </div>
+
+      <div class="toggle-row">
+        <span>Show badges on YouTube feeds</span>
+        <button id="toggle-feed" class="switch" role="switch" aria-checked="false" type="button"></button>
+      </div>
+    </section>
+
+    <section class="panel shortcut-panel">
+      <div class="shortcut-row">
+        <div>
+          <div class="shortcut-title">Capture Shortcut</div>
+          <div class="shortcut-sub">Press on any YouTube page</div>
+        </div>
+        <div class="shortcut-controls">
+          <button id="shortcut-btn" class="kbd-btn" type="button" title="Click then press a key combo">
+            Ctrl+D
+          </button>
+          <button id="shortcut-reset" class="link-btn" type="button" title="Reset to Ctrl+D">Reset</button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <button id="btn-options" class="link-btn" type="button">YouTube API Key &amp; Settings →</button>
+    </footer>
+
+    <script src="themes.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

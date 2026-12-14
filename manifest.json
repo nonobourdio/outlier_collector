@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "Outlier Collector – YouTube Card Capture",
+  "version": "1.0.0",
+  "description": "Capture beautiful YouTube thumbnail tiles, comments, and annotated video screenshots with integrated Outlier Tracker performance badges.",
+  "permissions": [
+    "storage",
+    "alarms",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://www.googleapis.com/*",
+    "https://i.ytimg.com/*",
+    "https://img.youtube.com/*",
+    "https://yt3.ggpht.com/*",
+    "https://yt3.googleusercontent.com/*"
+  ],
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.youtube.com/*"
+      ],
+      "js": [
+        "src/outlier-math.js",
+        "src/themes.js",
+        "src/card-renderer.js",
+        "src/content.js"
+      ],
+      "css": [
+        "src/content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_popup": "src/popup.html",
+    "default_title": "Outlier Collector"
+  },
+  "options_page": "src/options.html"
+}
