@@ -18,15 +18,18 @@
 
   let settings = { ...OstendoThemes.DEFAULT_SETTINGS };
   let captureActive = false;
-  let hoveredTarget = null;
   let modalOpen = false;
   let backdropEl = null;
-  let hoverRingEl = null;
-  let hoverLabelEl = null;
+  let previewHostEl = null;
+  let previewShadow = null;
+  let previewContainerEl = null;
+  let previewEntries = new Map(); // source DOM element -> { node, kind, videoId, data }
+  let previewSyncFrame = null;
+  let captureNoKey = false;
   let barHostEl = null;
   let modalHostEl = null;
 
-  // Shared outlier score cache across feed badges and captured cards
+  // Shared outlier score cache across feed badges, capture previews, and captured cards
   const scoreCache = new Map();
 
   // ---------- Messaging Helper ----------
@@ -321,16 +324,16 @@
     };
   }
 
-  function captureVideoFrame() {
+  function captureVideoFrame({ pause = true, maxWidth = 1920 } = {}) {
     const video = document.querySelector('video.html5-main-video');
     if (!video || !video.videoWidth || !video.videoHeight) return null;
-    // Pause video on frame capture, matching Ostendo's behavior
+    if (pause) {
+      try {
+        if (!video.paused) video.pause();
+      } catch {}
+    }
     try {
-      if (!video.paused) video.pause();
-    } catch {}
-    try {
-      const maxW = 1920;
-      const scale = Math.min(1, maxW / video.videoWidth);
+      const scale = Math.min(1, maxWidth / video.videoWidth);
       const w = Math.round(video.videoWidth * scale);
       const h = Math.round(video.videoHeight * scale);
       const c = document.createElement('canvas');
@@ -393,13 +396,689 @@
     else container.appendChild(btn);
   }
 
-  // ---------- Capture Mode Overlay ----------
+  // ---------- Capture Mode Overlay with Live Lifted Ostendo Card Previews ----------
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function previewMetricText(data) {
+    if (settings.metaMode === 'none') return '';
+    const views = data.viewsText || '';
+    const age = data.ageText || '';
+    if (settings.metaMode === 'age') return age || views;
+    if (settings.metaMode === 'both') return [views, age].filter(Boolean).join(' • ');
+    return views || age;
+  }
+
+  function applyPreviewThemeVars() {
+    if (!previewContainerEl) return;
+    const tileTheme = OstendoThemes.getTileTheme(settings.themeId);
+    const commentTheme = OstendoThemes.getCommentTheme(settings.commentTheme);
+    const s = previewContainerEl.style;
+    s.setProperty('--oc-bg', tileTheme.cardBg);
+    s.setProperty('--oc-pill', tileTheme.pillBg);
+    s.setProperty('--oc-border', tileTheme.cardBorder);
+    s.setProperty('--oc-title', tileTheme.titleColor);
+    s.setProperty('--oc-meta', tileTheme.metaColor);
+    s.setProperty('--oc-dur-bg', tileTheme.durationBg);
+    s.setProperty('--oc-dur-fg', tileTheme.durationColor);
+    s.setProperty('--oc-c-bg', commentTheme.cardBg);
+    s.setProperty('--oc-c-border', commentTheme.cardBorder);
+    s.setProperty('--oc-c-author', commentTheme.authorColor);
+    s.setProperty('--oc-c-text', commentTheme.textColor);
+  }
+
+  function mountPreviewLayer() {
+    previewHostEl?.remove();
+    previewEntries.clear();
+
+    previewHostEl = document.createElement('div');
+    previewHostEl.id = 'oc-preview-layer-host';
+    previewHostEl.style.cssText =
+      'position:fixed;inset:0;z-index:2147483643;pointer-events:none;overflow:hidden;';
+    previewShadow = previewHostEl.attachShadow({ mode: 'open' });
+
+    previewShadow.innerHTML = `
+      <style>
+        *, *::before, *::after { box-sizing: border-box; }
+        .layer {
+          position: fixed;
+          inset: 0;
+          pointer-events: none;
+          font-family: Roboto, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+        @keyframes oc-pop-in {
+          from { opacity: 0; transform: scale(0.95); }
+          to { opacity: 1; transform: scale(1); }
+        }
+        .oc-card {
+          position: fixed;
+          pointer-events: auto;
+          cursor: pointer;
+          border-radius: 15px;
+          padding: 7px;
+          background: var(--oc-bg, rgb(20, 20, 20));
+          border: 1px solid var(--oc-border, rgba(255, 255, 255, 0.14));
+          box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
+          overflow: hidden;
+          display: flex;
+          flex-direction: column;
+          gap: 7px;
+          animation: oc-pop-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+          transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+          user-select: none;
+        }
+        .oc-card:hover {
+          transform: translateY(-3px) scale(1.022);
+          z-index: 90 !important;
+          border-color: rgba(255, 255, 255, 0.85);
+          box-shadow: 0 20px 48px rgba(0, 0, 0, 0.72), 0 0 0 2px rgba(255, 255, 255, 0.45);
+        }
+        .oc-glow {
+          position: absolute;
+          inset: 0;
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          transform: scale(1.45);
+          filter: blur(22px) brightness(0.85) saturate(3.2);
+          -webkit-mask-image: linear-gradient(rgba(0, 0, 0, 0.30), rgba(0, 0, 0, 0));
+          mask-image: linear-gradient(rgba(0, 0, 0, 0.30), rgba(0, 0, 0, 0));
+          pointer-events: none;
+          z-index: 0;
+        }
+        .oc-card > *:not(.oc-glow) {
+          position: relative;
+          z-index: 1;
+        }
+        .oc-thumb-wrap {
+          position: relative;
+          width: 100%;
+          aspect-ratio: 16 / 9;
+          border-radius: 9px;
+          overflow: hidden;
+          background: #18181b;
+          flex-shrink: 0;
+        }
+        .oc-card.is-short .oc-thumb-wrap {
+          aspect-ratio: 9 / 14;
+        }
+        .oc-thumb {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          display: block;
+        }
+        .oc-dur {
+          position: absolute;
+          right: 5px;
+          bottom: 5px;
+          padding: 3px 6px;
+          border-radius: 6px;
+          background: var(--oc-dur-bg, rgba(0, 0, 0, 0.65));
+          color: var(--oc-dur-fg, #ffffff);
+          backdrop-filter: blur(2px);
+          font-size: 11px;
+          font-weight: 600;
+          line-height: 1.1;
+        }
+        .oc-body {
+          display: flex;
+          flex-direction: column;
+          justify-content: space-between;
+          gap: 7px;
+          flex: 1;
+          min-width: 0;
+        }
+        .oc-title {
+          color: var(--oc-title, #ffffff);
+          font-size: 13.5px;
+          font-weight: 500;
+          line-height: 1.3;
+          display: -webkit-box;
+          -webkit-line-clamp: 2;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+          padding: 0 2px;
+        }
+        .oc-pill {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          padding: 5px 8px;
+          border-radius: 8px;
+          background: var(--oc-pill, rgba(48, 48, 48, 0.5));
+          color: var(--oc-meta, #cdcdcd);
+          font-size: 11.5px;
+          font-weight: 500;
+          line-height: 1.2;
+          min-height: 26px;
+        }
+        .oc-ch {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          min-width: 0;
+          overflow: hidden;
+        }
+        .oc-ch-name {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .oc-verified {
+          width: 12px;
+          height: 12px;
+          flex-shrink: 0;
+          fill: currentColor;
+        }
+        .oc-right-meta {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          flex-shrink: 0;
+          max-width: 65%;
+        }
+        .oc-metric {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .oc-outlier-badge {
+          display: inline-flex;
+          align-items: center;
+          padding: 2px 6px;
+          border-radius: 5px;
+          font-size: 10.5px;
+          font-weight: 700;
+          line-height: 1.2;
+          color: #ffffff;
+          white-space: nowrap;
+          flex-shrink: 0;
+        }
+        .oc-outlier-badge:empty {
+          display: none;
+        }
+
+        /* Slim horizontal preview card (Watch sidebar / Search results) */
+        .oc-card.is-slim {
+          flex-direction: row;
+          align-items: stretch;
+          border-radius: 12px;
+          padding: 6px;
+          gap: 9px;
+        }
+        .oc-card.is-slim .oc-thumb-wrap {
+          width: auto;
+          height: 100%;
+          max-width: 44%;
+          aspect-ratio: 16 / 9;
+          border-radius: 7px;
+        }
+        .oc-card.is-slim .oc-title {
+          font-size: 12px;
+          line-height: 1.25;
+        }
+        .oc-card.is-slim .oc-pill {
+          padding: 3px 6px;
+          font-size: 10.5px;
+          min-height: 21px;
+          border-radius: 6px;
+        }
+        .oc-card.is-slim .oc-dur {
+          font-size: 9.5px;
+          padding: 2px 4px;
+        }
+        .oc-card.is-slim .oc-outlier-badge {
+          font-size: 9.5px;
+          padding: 1.5px 5px;
+        }
+
+        /* Comment preview card */
+        .oc-comment-card {
+          position: fixed;
+          pointer-events: auto;
+          cursor: pointer;
+          border-radius: 14px;
+          padding: 11px 13px;
+          background: var(--oc-c-bg, rgb(20, 20, 20));
+          border: 1px solid var(--oc-c-border, rgba(255, 255, 255, 0.14));
+          box-shadow: 0 12px 30px rgba(0, 0, 0, 0.52);
+          display: flex;
+          align-items: flex-start;
+          gap: 11px;
+          overflow: hidden;
+          animation: oc-pop-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+          transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+          user-select: none;
+        }
+        .oc-comment-card:hover {
+          transform: translateY(-2px) scale(1.014);
+          z-index: 90 !important;
+          border-color: rgba(255, 255, 255, 0.85);
+          box-shadow: 0 18px 42px rgba(0, 0, 0, 0.72), 0 0 0 2px rgba(255, 255, 255, 0.45);
+        }
+        .oc-c-avatar {
+          width: 34px;
+          height: 34px;
+          border-radius: 50%;
+          object-fit: cover;
+          background: #3f3f46;
+          flex-shrink: 0;
+        }
+        .oc-c-body {
+          flex: 1;
+          min-width: 0;
+        }
+        .oc-c-head {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          margin-bottom: 3px;
+        }
+        .oc-c-author {
+          color: var(--oc-c-author, #aaaaaa);
+          font-size: 12px;
+          font-weight: 500;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .oc-c-tag {
+          padding: 2px 6px;
+          border-radius: 5px;
+          background: rgba(255, 255, 255, 0.10);
+          color: #d4d4d8;
+          font-size: 10px;
+          font-weight: 600;
+          flex-shrink: 0;
+        }
+        .oc-c-text {
+          color: var(--oc-c-text, #f5f5f5);
+          font-size: 13px;
+          line-height: 1.38;
+          display: -webkit-box;
+          -webkit-line-clamp: 3;
+          -webkit-box-orient: vertical;
+          overflow: hidden;
+        }
+
+        /* Watch-page video player preview card */
+        .oc-player-card {
+          position: fixed;
+          pointer-events: auto;
+          cursor: pointer;
+          border-radius: 16px;
+          padding: 8px;
+          background: rgb(20, 20, 20);
+          border: 1px solid rgba(255, 255, 255, 0.20);
+          box-shadow: 0 18px 48px rgba(0, 0, 0, 0.68);
+          overflow: hidden;
+          animation: oc-pop-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+          transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+          user-select: none;
+        }
+        .oc-player-card:hover {
+          transform: scale(1.01);
+          z-index: 90 !important;
+          border-color: rgba(255, 255, 255, 0.9);
+          box-shadow: 0 24px 56px rgba(0, 0, 0, 0.8), 0 0 0 2px rgba(255, 255, 255, 0.45);
+        }
+        .oc-player-img {
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          border-radius: 10px;
+          display: block;
+          background: #000;
+        }
+        .oc-player-pill {
+          position: absolute;
+          left: 50%;
+          bottom: 18px;
+          transform: translateX(-50%);
+          padding: 7px 14px;
+          border-radius: 10px;
+          background: rgba(20, 20, 20, 0.9);
+          border: 1px solid rgba(255, 255, 255, 0.22);
+          color: #ffffff;
+          font-size: 12.5px;
+          font-weight: 600;
+          white-space: nowrap;
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+        }
+      </style>
+      <div class="layer" id="oc-preview-layer"></div>
+    `;
+
+    previewContainerEl = previewShadow.getElementById('oc-preview-layer');
+    applyPreviewThemeVars();
+    document.body.appendChild(previewHostEl);
+  }
+
+  function formatPreviewOutlierBadge(badgeEl, videoId) {
+    if (!badgeEl) return;
+    if (!settings.showOutlier || !videoId) {
+      badgeEl.textContent = '';
+      badgeEl.style.background = '';
+      return;
+    }
+    const r = scoreCache.get(videoId);
+    if (!r || r.score == null) {
+      badgeEl.textContent = '';
+      badgeEl.style.background = '';
+      return;
+    }
+    const text = OutlierMath.formatScore(r.score, r.cachedAt);
+    const style = OutlierMath.tierStyle(r.score);
+    badgeEl.textContent =
+      settings.outlierStyle === 'detailed' && r.median != null
+        ? `${text} • ${OutlierMath.formatCompact(r.median)}`
+        : text;
+    badgeEl.style.background = style.bg;
+  }
+
+  function refreshCaptureOutlierBadges() {
+    if (!captureActive || !previewEntries.size) return;
+    for (const entry of previewEntries.values()) {
+      if (entry.kind === 'video' && entry.outlierEl) {
+        formatPreviewOutlierBadge(entry.outlierEl, entry.videoId);
+      }
+    }
+  }
+
+  async function requestCaptureScores(ids) {
+    if (captureNoKey || !ids.length) return;
+    const unique = [...new Set(ids)].filter((id) => !inFlight.has(id) && needsScore(id));
+    if (!unique.length) return;
+    for (let i = 0; i < unique.length; i += 50) {
+      const batch = unique.slice(i, i + 50);
+      const requestId = crypto.randomUUID();
+      const remaining = new Set(batch);
+      requests.set(requestId, remaining);
+      batch.forEach((id) => inFlight.add(id));
+      let rows;
+      try {
+        const res = await bg({ type: 'scores', ids: batch, requestId });
+        if (!requests.has(requestId)) continue;
+        if (!res?.ok) {
+          if (res?.error === 'NO_KEY') captureNoKey = true;
+          throw new Error(res?.error || 'Score lookup failed');
+        }
+        rows = res.data;
+      } catch {
+        // Silently skip if no API key or transient error
+      } finally {
+        if (requests.delete(requestId)) {
+          for (const id of remaining) settleFeedScore(id, rows ? rows[id] || null : { retry: true });
+          refreshCaptureOutlierBadges();
+          if (settings.showFeedBadges) scheduleFeedRender();
+        }
+      }
+    }
+  }
+
+  function isElementVisibleInViewport(el, minW, minH) {
+    if (!el || !el.isConnected) return null;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < minW || rect.height < minH) return null;
+    if (rect.bottom <= 56 || rect.top >= window.innerHeight) return null;
+    if (rect.right <= 0 || rect.left >= window.innerWidth) return null;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return null;
+    return rect;
+  }
+
+  function collectVisibleCaptureTargets() {
+    const targets = [];
+
+    // 1. Video cards (deduplicate nested renderers like ytd-rich-item-renderer > yt-lockup-view-model)
+    const rawCards = [...document.querySelectorAll(CARD_SEL)];
+    const validCards = [];
+    for (const el of rawCards) {
+      const rect = isElementVisibleInViewport(el, 120, 55);
+      if (!rect) continue;
+      const link = el.querySelector(VIDEO_LINK);
+      const videoId = link ? videoIdFromHref(link.getAttribute('href')) : null;
+      if (!videoId) continue;
+      validCards.push({ el, rect, videoId });
+    }
+
+    const chosenCards = [];
+    for (const item of validCards) {
+      // If a tighter child card with the same videoId is also in validCards, skip this outer wrapper
+      const hasTighterChild = validCards.some(
+        (other) => other !== item && other.videoId === item.videoId && item.el.contains(other.el)
+      );
+      if (hasTighterChild) continue;
+      // Avoid duplicate overlapping previews at nearly identical coordinates
+      const overlaps = chosenCards.some(
+        (c) =>
+          Math.abs(c.rect.left - item.rect.left) < 12 &&
+          Math.abs(c.rect.top - item.rect.top) < 12 &&
+          Math.abs(c.rect.width - item.rect.width) < 24
+      );
+      if (overlaps) continue;
+      chosenCards.push(item);
+      targets.push({ kind: 'video', el: item.el, rect: item.rect, videoId: item.videoId });
+    }
+
+    // 2. Comment threads (on watch pages)
+    for (const el of document.querySelectorAll(COMMENT_SEL)) {
+      const rect = isElementVisibleInViewport(el, 220, 44);
+      if (!rect) continue;
+      targets.push({ kind: 'comment', el, rect });
+    }
+
+    // 3. Active watch-page video player
+    if (location.pathname === '/watch') {
+      const player = document.querySelector('#movie_player');
+      const rect = isElementVisibleInViewport(player, 300, 160);
+      if (rect && document.querySelector('video.html5-main-video')) {
+        targets.push({ kind: 'player', el: player, rect });
+      }
+    }
+
+    return targets;
+  }
+
+  function createVideoPreviewNode(el, rect, videoId) {
+    const data = extractVideoCard(el);
+    const ratio = rect.width / Math.max(1, rect.height);
+    const isSlim = ratio > 1.85;
+    const isShort = !isSlim && rect.height > rect.width * 1.15;
+
+    const card = document.createElement('div');
+    card.className = `oc-card${isSlim ? ' is-slim' : ''}${isShort ? ' is-short' : ''}`;
+    const thumbSrc =
+      data.thumbnailUrl || (videoId ? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg` : '');
+    const metric = previewMetricText(data);
+    const verifiedSvg = data.verified
+      ? `<svg class="oc-verified" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10 10-4.5 10-10S17.5 2 12 2zm-1.8 14.3-3.5-3.5 1.4-1.4 2.1 2.1 5.7-5.7 1.4 1.4-7.1 7.1z"/></svg>`
+      : '';
+
+    card.innerHTML = `
+      ${thumbSrc ? `<img class="oc-glow" src="${escapeHtml(thumbSrc)}" alt="" />` : ''}
+      <div class="oc-thumb-wrap">
+        ${thumbSrc ? `<img class="oc-thumb" src="${escapeHtml(thumbSrc)}" alt="" />` : ''}
+        ${
+          settings.showDuration !== false && data.durationText
+            ? `<span class="oc-dur">${escapeHtml(data.durationText)}</span>`
+            : ''
+        }
+      </div>
+      <div class="oc-body">
+        <div class="oc-title">${escapeHtml(data.title)}</div>
+        <div class="oc-pill">
+          <span class="oc-ch">
+            <span class="oc-ch-name">${escapeHtml(data.channelName)}</span>
+            ${verifiedSvg}
+          </span>
+          <span class="oc-right-meta">
+            ${metric ? `<span class="oc-metric">${escapeHtml(metric)}</span>` : ''}
+            <span class="oc-outlier-badge"></span>
+          </span>
+        </div>
+      </div>
+    `;
+
+    const outlierEl = card.querySelector('.oc-outlier-badge');
+    formatPreviewOutlierBadge(outlierEl, videoId);
+
+    card.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const freshData = extractVideoCard(el);
+      exitCaptureMode();
+      openTileEditor(freshData);
+    });
+
+    return { node: card, kind: 'video', videoId, outlierEl, isSlim, isShort };
+  }
+
+  function createCommentPreviewNode(el) {
+    const data = extractCommentThread(el);
+    if (!data) return null;
+
+    const card = document.createElement('div');
+    card.className = 'oc-comment-card';
+    card.innerHTML = `
+      ${
+        data.authorAvatarUrl
+          ? `<img class="oc-c-avatar" src="${escapeHtml(data.authorAvatarUrl)}" alt="" />`
+          : `<div class="oc-c-avatar"></div>`
+      }
+      <div class="oc-c-body">
+        <div class="oc-c-head">
+          <span class="oc-c-author">${escapeHtml(data.author || '@user')}</span>
+          ${data.reply ? `<span class="oc-c-tag">+1 reply</span>` : ''}
+        </div>
+        <div class="oc-c-text">${escapeHtml(data.text)}</div>
+      </div>
+    `;
+
+    card.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const freshComment = extractCommentThread(el);
+      exitCaptureMode();
+      if (freshComment) openCommentEditor(freshComment);
+    });
+
+    return { node: card, kind: 'comment' };
+  }
+
+  function createPlayerPreviewNode(el) {
+    const snap = captureVideoFrame({ pause: false, maxWidth: 960 });
+    const card = document.createElement('div');
+    card.className = 'oc-player-card';
+    card.innerHTML = `
+      ${snap?.frameDataUrl ? `<img class="oc-player-img" src="${snap.frameDataUrl}" alt="" />` : '<div class="oc-player-img"></div>'}
+      <div class="oc-player-pill">Click to Capture &amp; Annotate Video Frame</div>
+    `;
+
+    card.addEventListener('click', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      exitCaptureMode();
+      const frame = captureVideoFrame({ pause: true });
+      if (frame) openScreenshotEditor(frame);
+    });
+
+    return { node: card, kind: 'player', el };
+  }
+
+  function positionPreviewEntry(entry, rect) {
+    const n = entry.node;
+    if (entry.kind === 'video') {
+      n.style.left = `${Math.round(rect.left)}px`;
+      n.style.top = `${Math.round(rect.top)}px`;
+      n.style.width = `${Math.round(rect.width)}px`;
+      if (entry.isSlim) {
+        n.style.height = `${Math.max(76, Math.round(rect.height))}px`;
+      } else {
+        n.style.minHeight = `${Math.round(rect.height)}px`;
+      }
+    } else if (entry.kind === 'comment') {
+      n.style.left = `${Math.round(rect.left)}px`;
+      n.style.top = `${Math.round(rect.top)}px`;
+      n.style.width = `${Math.round(Math.min(rect.width, 680))}px`;
+      n.style.maxHeight = `${Math.max(78, Math.min(Math.round(rect.height), 170))}px`;
+    } else if (entry.kind === 'player') {
+      n.style.left = `${Math.round(rect.left)}px`;
+      n.style.top = `${Math.round(rect.top)}px`;
+      n.style.width = `${Math.round(rect.width)}px`;
+      n.style.height = `${Math.round(rect.height)}px`;
+    }
+  }
+
+  function syncCapturePreviews() {
+    if (!captureActive || !previewContainerEl) return;
+    const visibleTargets = collectVisibleCaptureTargets();
+    const seen = new Set();
+    const videoIdsToScore = [];
+
+    for (const target of visibleTargets) {
+      seen.add(target.el);
+      let entry = previewEntries.get(target.el);
+
+      // Rebuild entry if YouTube recycled a card element for a different video
+      if (entry && entry.kind === 'video' && entry.videoId !== target.videoId) {
+        entry.node.remove();
+        previewEntries.delete(target.el);
+        entry = null;
+      }
+
+      if (!entry) {
+        if (target.kind === 'video') {
+          entry = createVideoPreviewNode(target.el, target.rect, target.videoId);
+        } else if (target.kind === 'comment') {
+          entry = createCommentPreviewNode(target.el);
+        } else if (target.kind === 'player') {
+          entry = createPlayerPreviewNode(target.el);
+        }
+        if (!entry) continue;
+        previewEntries.set(target.el, entry);
+        previewContainerEl.appendChild(entry.node);
+      }
+
+      positionPreviewEntry(entry, target.rect);
+      if (target.kind === 'video' && target.videoId && settings.showOutlier) {
+        videoIdsToScore.push(target.videoId);
+      }
+    }
+
+    // Remove previews that scrolled out of view or detached
+    for (const [el, entry] of previewEntries) {
+      if (!seen.has(el)) {
+        entry.node.remove();
+        previewEntries.delete(el);
+      }
+    }
+
+    if (videoIdsToScore.length) {
+      requestCaptureScores(videoIdsToScore);
+    }
+  }
+
+  function scheduleCapturePreviewSync() {
+    if (!captureActive || previewSyncFrame !== null) return;
+    previewSyncFrame = requestAnimationFrame(() => {
+      previewSyncFrame = null;
+      syncCapturePreviews();
+    });
+  }
 
   function enterCaptureMode() {
     if (modalOpen) closeModal();
     if (captureActive) return;
     captureActive = true;
-    hoveredTarget = null;
     document.documentElement.classList.add('oc-capture-active');
     document.getElementById('oc-masthead-btn')?.classList.add('oc-active');
 
@@ -407,37 +1086,39 @@
     backdropEl.id = 'oc-capture-backdrop';
     document.body.appendChild(backdropEl);
 
-    hoverRingEl = document.createElement('div');
-    hoverRingEl.id = 'oc-hover-ring';
-    hoverLabelEl = document.createElement('div');
-    hoverLabelEl.id = 'oc-hover-label';
-    hoverRingEl.appendChild(hoverLabelEl);
-    document.body.appendChild(hoverRingEl);
-
+    mountPreviewLayer();
     mountCaptureBar();
-    document.addEventListener('mousemove', onCaptureMouseMove, true);
-    document.addEventListener('click', onCaptureClick, true);
-    document.addEventListener('scroll', onCaptureScroll, true);
+    syncCapturePreviews();
+
+    document.addEventListener('click', onCaptureOutsideClick, true);
+    document.addEventListener('scroll', scheduleCapturePreviewSync, true);
+    window.addEventListener('resize', scheduleCapturePreviewSync);
   }
 
   function exitCaptureMode() {
     if (!captureActive) return;
     captureActive = false;
-    hoveredTarget = null;
     document.documentElement.classList.remove('oc-capture-active');
     document.getElementById('oc-masthead-btn')?.classList.remove('oc-active');
 
+    if (previewSyncFrame !== null) {
+      cancelAnimationFrame(previewSyncFrame);
+      previewSyncFrame = null;
+    }
+    previewEntries.clear();
+    previewHostEl?.remove();
+    previewHostEl = null;
+    previewShadow = null;
+    previewContainerEl = null;
+
     backdropEl?.remove();
     backdropEl = null;
-    hoverRingEl?.remove();
-    hoverRingEl = null;
-    hoverLabelEl = null;
     barHostEl?.remove();
     barHostEl = null;
 
-    document.removeEventListener('mousemove', onCaptureMouseMove, true);
-    document.removeEventListener('click', onCaptureClick, true);
-    document.removeEventListener('scroll', onCaptureScroll, true);
+    document.removeEventListener('click', onCaptureOutsideClick, true);
+    document.removeEventListener('scroll', scheduleCapturePreviewSync, true);
+    window.removeEventListener('resize', scheduleCapturePreviewSync);
   }
 
   function toggleCaptureMode() {
@@ -450,7 +1131,7 @@
     barHostEl = document.createElement('div');
     barHostEl.id = 'oc-capture-bar-host';
     barHostEl.style.cssText =
-      'position:fixed;top:16px;left:50%;transform:translateX(-50%);z-index:2147483646;';
+      'position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:2147483646;';
     const shadow = barHostEl.attachShadow({ mode: 'open' });
     const isWatch = location.pathname === '/watch' && !!videoIdFromHref(location.href);
 
@@ -460,17 +1141,31 @@
           display: flex;
           align-items: center;
           gap: 10px;
-          padding: 8px 14px;
+          padding: 7px 14px;
           border-radius: 14px;
-          background: rgba(20, 20, 20, 0.92);
-          border: 1px solid rgba(255, 255, 255, 0.16);
-          box-shadow: 0 14px 38px rgba(0, 0, 0, 0.55);
+          background: rgba(20, 20, 20, 0.94);
+          border: 1px solid rgba(255, 255, 255, 0.18);
+          box-shadow: 0 14px 38px rgba(0, 0, 0, 0.6);
           color: #ffffff;
           font: 500 13px/1.2 Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
           backdrop-filter: blur(12px);
           cursor: default;
         }
-        .hint { color: #d4d4d8; white-space: nowrap; }
+        .eye-pill {
+          width: 28px;
+          height: 28px;
+          border-radius: 8px;
+          border: 0;
+          background: #ffffff;
+          color: #141414;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          cursor: pointer;
+          flex-shrink: 0;
+        }
+        .eye-pill svg { width: 17px; height: 17px; }
+        .hint { color: #e4e4e7; white-space: nowrap; }
         .btn {
           border: 1px solid rgba(255, 255, 255, 0.16);
           background: rgba(255, 255, 255, 0.08);
@@ -492,7 +1187,14 @@
         .btn-close:hover { color: #ffffff; background: rgba(255, 255, 255, 0.1); }
       </style>
       <div class="bar">
-        <span class="hint">Click any video${isWatch ? ', comment, or player' : ''} to capture</span>
+        <button class="eye-pill" id="oc-bar-eye" title="Exit Capture Mode">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2.2 12s3.7-6.4 9.8-6.4S21.8 12 21.8 12s-3.7 6.4-9.8 6.4S2.2 12 2.2 12Z"/>
+            <circle cx="12" cy="12" r="3.4"/>
+            <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
+        <span class="hint">Select any card${isWatch ? ', comment, or video frame' : ''} to capture</span>
         ${
           isWatch
             ? `<button class="btn" id="oc-bar-tile">Current Video Tile</button>
@@ -503,10 +1205,12 @@
       </div>
     `;
 
-    shadow.getElementById('oc-bar-exit')?.addEventListener('click', (e) => {
+    const close = (e) => {
       e.stopPropagation();
       exitCaptureMode();
-    });
+    };
+    shadow.getElementById('oc-bar-eye')?.addEventListener('click', close);
+    shadow.getElementById('oc-bar-exit')?.addEventListener('click', close);
     shadow.getElementById('oc-bar-tile')?.addEventListener('click', (e) => {
       e.stopPropagation();
       exitCaptureMode();
@@ -522,82 +1226,23 @@
     document.body.appendChild(barHostEl);
   }
 
-  function findCapturableTarget(node) {
-    if (!(node instanceof Element)) return null;
-    if (node.closest('#oc-capture-bar-host, #oc-modal-host, #oc-masthead-btn')) return null;
-
-    const comment = node.closest(COMMENT_SEL);
-    if (comment) return { kind: 'comment', el: comment, label: 'Capture Comment Tile' };
-
-    const card = node.closest(CARD_SEL);
-    if (card && card.querySelector(VIDEO_LINK)) {
-      return { kind: 'video', el: card, label: 'Capture Video Tile' };
-    }
-
-    if (location.pathname === '/watch') {
-      const player = node.closest(PLAYER_SEL);
-      if (player && document.querySelector('video.html5-main-video')) {
-        return { kind: 'player', el: player, label: 'Capture Video Screenshot' };
-      }
-    }
-    return null;
-  }
-
-  function positionHoverRing(target) {
-    if (!hoverRingEl || !target?.el?.isConnected) {
-      hoverRingEl?.classList.remove('oc-visible');
-      return;
-    }
-    const rect = target.el.getBoundingClientRect();
-    if (rect.width < 20 || rect.height < 20) {
-      hoverRingEl.classList.remove('oc-visible');
-      return;
-    }
-    const pad = 6;
-    hoverRingEl.style.top = `${Math.max(4, rect.top - pad)}px`;
-    hoverRingEl.style.left = `${Math.max(4, rect.left - pad)}px`;
-    hoverRingEl.style.width = `${rect.width + pad * 2}px`;
-    hoverRingEl.style.height = `${rect.height + pad * 2}px`;
-    hoverLabelEl.textContent = target.label;
-    hoverRingEl.classList.add('oc-visible');
-  }
-
-  function onCaptureMouseMove(e) {
+  function onCaptureOutsideClick(e) {
     if (!captureActive) return;
-    const target = findCapturableTarget(e.target);
-    hoveredTarget = target;
-    positionHoverRing(target);
-  }
-
-  function onCaptureScroll() {
-    if (captureActive && hoveredTarget) positionHoverRing(hoveredTarget);
-  }
-
-  function onCaptureClick(e) {
-    if (!captureActive) return;
-    if (e.target instanceof Element && e.target.closest('#oc-capture-bar-host, #oc-masthead-btn')) {
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    if (
+      path.some(
+        (n) =>
+          n === previewHostEl ||
+          n === barHostEl ||
+          (n instanceof Element && n.id === 'oc-masthead-btn')
+      )
+    ) {
       return;
     }
     e.preventDefault();
     e.stopPropagation();
     e.stopImmediatePropagation();
-
-    const target = findCapturableTarget(e.target) || hoveredTarget;
-    if (!target) {
-      exitCaptureMode();
-      return;
-    }
     exitCaptureMode();
-
-    if (target.kind === 'video') {
-      openTileEditor(extractVideoCard(target.el));
-    } else if (target.kind === 'comment') {
-      const commentData = extractCommentThread(target.el);
-      if (commentData) openCommentEditor(commentData);
-    } else if (target.kind === 'player') {
-      const frame = captureVideoFrame();
-      if (frame) openScreenshotEditor(frame);
-    }
   }
 
   // ---------- Exact Ostendo Floating Editor Shell (Shadow DOM) ----------
@@ -1715,6 +2360,7 @@
 
   function scanFeed() {
     ensureMastheadButton();
+    if (captureActive) scheduleCapturePreviewSync();
     if (!settings.showFeedBadges || feedDisabled) return;
     const anchors = new Set(
       [...document.querySelectorAll(VIDEO_LINK)].filter(
@@ -1806,6 +2452,7 @@
       }
       if (!ids.size) requests.delete(message.requestId);
       scheduleFeedRender();
+      refreshCaptureOutlierBadges();
       return;
     }
     if (message?.type === 'toggleCaptureMode') {
@@ -1841,14 +2488,20 @@
       settings = normalizeSettings(changes.settings.newValue);
       updateMastheadTooltip();
       syncFeedBadgesState();
+      if (captureActive) {
+        applyPreviewThemeVars();
+        refreshCaptureOutlierBadges();
+      }
     }
     if (changes.apiKey) {
       scoreCache.clear();
       feedDisabled = false;
+      captureNoKey = false;
       if (settings.showFeedBadges) {
         clearFeedBadges();
         scheduleScan();
       }
+      if (captureActive) scheduleCapturePreviewSync();
     }
   });
 
@@ -1856,7 +2509,10 @@
     childList: true,
     subtree: true,
   });
-  window.addEventListener('yt-navigate-finish', scheduleScan);
+  window.addEventListener('yt-navigate-finish', () => {
+    if (captureActive) exitCaptureMode();
+    scheduleScan();
+  });
 
   loadSettings();
   ensureMastheadButton();
