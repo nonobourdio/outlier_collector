@@ -31,6 +31,7 @@ test('provides exact 10 Ostendo themes (Dark/Light x 5 accents), 2 comment theme
   assert.deepEqual(Object.keys(OstendoThemes.EXPORT_RESOLUTIONS), ['S', 'M', 'L']);
   assert.ok(OstendoThemes.getExportScale('L') > OstendoThemes.getExportScale('M'));
   assert.ok(OstendoThemes.getExportScale('M') > OstendoThemes.getExportScale('S'));
+  assert.equal(OstendoThemes.DEFAULT_SETTINGS.showFeedBadges, true);
 });
 
 test('manifest.json references only existing files and valid MV3 fields', () => {

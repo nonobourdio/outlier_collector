@@ -5,6 +5,7 @@
   "description": "Capture beautiful YouTube thumbnail tiles, comments, and annotated video screenshots with integrated Outlier Tracker performance badges.",
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "alarms",
     "activeTab"
   ],

@@ -86,3 +86,29 @@ test('scoreFor, tier, tierStyle, and formatScore match Forward-Future/outlier-tr
   assert.equal(OutlierMath.formatScore(4.24, NOW), '≈4.2x');
   assert.equal(OutlierMath.formatScore(null), null);
 });
+
+test('normalizeHistory, appendHistory, and historyGeometry produce valid sorted chart data', () => {
+  const norm = OutlierMath.normalizeHistory([
+    { t: 3000, views: 300 },
+    { t: 1000, views: 100 },
+    { t: 1000, views: 150 }, // deduplicates by timestamp
+    { t: -5, views: 50 },    // invalid timestamp ignored
+  ]);
+  assert.equal(norm.length, 2);
+  assert.equal(norm[0].t, 1000);
+  assert.equal(norm[0].views, 150);
+  assert.equal(norm[1].t, 3000);
+
+  let pts = [];
+  for (let i = 1; i <= 6; i++) {
+    pts = OutlierMath.appendHistory(pts, { t: i * 60000, views: i * 1000 }, 4);
+  }
+  assert.equal(pts.length, 4);
+  assert.equal(pts[0].t, 60000); // preserves first observation
+  assert.equal(pts[3].t, 360000);
+
+  const geom = OutlierMath.historyGeometry(pts, 300, 100);
+  assert.equal(geom.points.length, 4);
+  assert.ok(geom.path.startsWith('M0.00,'));
+  assert.ok(geom.areaPath.endsWith('Z'));
+});

@@ -228,6 +228,7 @@
   };
 
   const DEFAULT_SETTINGS = {
+    settingsVersion: 2,         // bumps when defaults expand (v2 enables feed outlier badges + hover card)
     variant: 'full',            // 'full' | 'slim' | 'raw'
     themeBase: 'dark',          // 'dark' | 'light'
     themeAccent: 'neutral',     // 'neutral' | 'blue' | 'red' | 'green' | 'pink'
@@ -240,7 +241,7 @@
     showReply: true,            // show 1st reply in comment card when present
     dismissAfterExport: false,  // Ostendo "Dismiss After Save / Copy" switch
     exportResolution: 'M',      // 'S' | 'M' | 'L'
-    showFeedBadges: false,      // optional inline outlier badges while browsing YouTube
+    showFeedBadges: true,       // show outlier badges & hover performance card on YouTube feeds
     shortcut: {
       ctrlKey: true,
       altKey: false,

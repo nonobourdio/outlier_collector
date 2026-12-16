@@ -213,6 +213,47 @@
     throw new Error('Enter a YouTube @handle, /@handle URL, or /channel/UC… URL.');
   }
 
+  function normalizeHistory(points = []) {
+    const byTime = new Map();
+    for (const p of points) {
+      if (Number.isFinite(p?.t) && p.t > 0 && Number.isFinite(p?.views) && p.views >= 0) {
+        byTime.set(p.t, { ...p });
+      }
+    }
+    return [...byTime.values()].sort((a, b) => a.t - b.t);
+  }
+
+  function appendHistory(points, point, limit = 500) {
+    const all = normalizeHistory([...(points || []), point]);
+    // Preserve the first observation and the newest (limit - 1) observations.
+    return all.length <= limit ? all : [all[0], ...all.slice(-(limit - 1))];
+  }
+
+  function historyGeometry(points, width = 320, height = 110) {
+    const data = normalizeHistory(points);
+    if (!data.length) return { points: [], path: '', areaPath: '', minY: 0, maxY: 0 };
+    const minT = data[0].t;
+    const maxT = data[data.length - 1].t;
+    const lo = Math.min(...data.map((p) => p.views));
+    const hi = Math.max(...data.map((p) => p.views));
+    const pad = Math.max((hi - lo) * 0.15, hi * 0.001, 1);
+    const minY = Math.max(0, lo - pad);
+    const maxY = hi + pad;
+    const plotted = data.map((p) => ({
+      ...p,
+      x: maxT === minT ? width / 2 : ((p.t - minT) / (maxT - minT)) * width,
+      y: height - ((p.views - minY) / (maxY - minY)) * height,
+    }));
+    const path = plotted
+      .map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(2)},${p.y.toFixed(2)}`)
+      .join(' ');
+    const areaPath =
+      plotted.length > 1
+        ? `${path} L${plotted[plotted.length - 1].x.toFixed(2)},${height} L${plotted[0].x.toFixed(2)},${height} Z`
+        : '';
+    return { points: plotted, minY, maxY, path, areaPath };
+  }
+
   const api = {
     HOUR,
     DAY,
@@ -237,6 +278,9 @@
     formatCompact,
     formatRelativeAge,
     channelQuery,
+    normalizeHistory,
+    appendHistory,
+    historyGeometry,
   };
 
   globalThis.OutlierMath = api;

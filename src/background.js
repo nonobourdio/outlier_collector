@@ -78,6 +78,14 @@ async function cacheGet(keys) {
   return keys.length ? chrome.storage.local.get(keys) : {};
 }
 
+const MAX_SNAPSHOTS = 500;
+let writeTail = Promise.resolve();
+function mutate(fn) {
+  const work = writeTail.then(fn);
+  writeTail = work.catch(() => {});
+  return work;
+}
+
 async function splitVideoCache(ids, maxAge = VIDEO_TTL) {
   const stored = await cacheGet(ids.map((id) => `v:${id}`));
   const cached = {};
@@ -95,7 +103,7 @@ async function splitVideoCache(ids, maxAge = VIDEO_TTL) {
   return { cached, missing, expired };
 }
 
-async function fetchFreshVideos(missing) {
+async function fetchFreshVideos(missing, historyWrites) {
   const out = {};
   for (let i = 0; i < missing.length; i += 50) {
     const chunk = missing.slice(i, i + 50);
@@ -114,16 +122,32 @@ async function fetchFreshVideos(missing) {
     }
     if (Object.keys(toStore).length) {
       await chrome.storage.local.set(toStore);
+      const write = mutate(async () => {
+        const keys = Object.keys(toStore).map((k) => `h:${k.slice(2)}`);
+        const stored = await chrome.storage.local.get(keys);
+        const updates = {};
+        for (const v of Object.values(toStore)) {
+          const key = `h:${v.id}`;
+          updates[key] = OutlierMath.appendHistory(
+            stored[key],
+            { t: v.fetchedAt, views: v.views, likes: v.likes, comments: v.comments },
+            MAX_SNAPSHOTS
+          );
+        }
+        if (keys.length) await chrome.storage.local.set(updates);
+      });
+      if (historyWrites) historyWrites.push(write);
+      else await write;
     }
   }
   return out;
 }
 
-async function fetchVideos(ids, { force = false, maxAge = VIDEO_TTL } = {}) {
+async function fetchVideos(ids, { force = false, maxAge = VIDEO_TTL, historyWrites } = {}) {
   ids = [...new Set(ids.map(validId))];
-  if (force) return fetchFreshVideos(ids);
+  if (force) return fetchFreshVideos(ids, historyWrites);
   const { cached, missing } = await splitVideoCache(ids, maxAge);
-  return Object.assign(cached, await fetchFreshVideos(missing));
+  return Object.assign(cached, await fetchFreshVideos(missing, historyWrites));
 }
 
 const inflight = new Map();
@@ -317,15 +341,20 @@ async function scoreVideos(videos, progress, expired = []) {
 
 async function getScores(ids, progress) {
   const { cached, missing, expired } = await splitVideoCache([...new Set(ids.map(validId))]);
-  const [warm, cold] = await Promise.allSettled([
-    scoreVideos(cached, progress, expired),
-    fetchFreshVideos(missing).then((videos) => scoreVideos(videos, progress)),
-  ]);
-  if (warm.status === 'rejected') throw warm.reason;
-  if (cold.status === 'fulfilled') return Object.assign(warm.value, cold.value);
-  if (cold.reason.message === 'NO_KEY' || !Object.keys(cached).length) throw cold.reason;
-  console.warn('[Outlier Collector] video lookup failed', safeError(cold.reason));
-  return Object.assign(warm.value, Object.fromEntries(missing.map((id) => [id, { retry: true }])));
+  const historyWrites = [];
+  try {
+    const [warm, cold] = await Promise.allSettled([
+      scoreVideos(cached, progress, expired),
+      fetchFreshVideos(missing, historyWrites).then((videos) => scoreVideos(videos, progress)),
+    ]);
+    if (warm.status === 'rejected') throw warm.reason;
+    if (cold.status === 'fulfilled') return Object.assign(warm.value, cold.value);
+    if (cold.reason.message === 'NO_KEY' || !Object.keys(cached).length) throw cold.reason;
+    console.warn('[Outlier Collector] video lookup failed', safeError(cold.reason));
+    return Object.assign(warm.value, Object.fromEntries(missing.map((id) => [id, { retry: true }])));
+  } finally {
+    await Promise.all(historyWrites);
+  }
 }
 
 // Single-video outlier & metadata lookup tailored for the Ostendo capture card modal.
@@ -353,6 +382,92 @@ async function getCardOutlier(videoId) {
     channelTitle: baseline?.title || video.channelTitle,
     subscribers: baseline?.subscribers ?? null,
   };
+}
+
+// ---------- Hover Performance Card: History & Hourly Tracking ----------
+
+async function getHistory(id) {
+  validId(id);
+  const video = (await fetchVideos([id]))[id];
+  if (!video) throw new Error('Video is private, deleted, or unavailable.');
+  const { tracked = {}, [`h:${id}`]: history = [] } = await chrome.storage.local.get([
+    'tracked',
+    `h:${id}`,
+  ]);
+  const points = OutlierMath.normalizeHistory([
+    ...history,
+    ...(tracked[id]?.snapshots || []),
+    { t: video.fetchedAt, views: video.views, likes: video.likes, comments: video.comments },
+  ]);
+  const baseline = await getBaselines([video])
+    .then((m) => m.get(baselineKey(video)))
+    .catch(() => null);
+  const isTracked = !!tracked[id];
+  const alarm = isTracked ? await chrome.alarms.get('refreshTracked') : null;
+  return {
+    video,
+    snapshots: points,
+    tracked: isTracked,
+    ...(baseline
+      ? OutlierMath.scoreFor(video, baseline)
+      : { score: null, median: null, sample: 0, format: OutlierMath.formatOf(video) }),
+    baselineUnavailable: !baseline,
+    nextCheckAt: alarm?.scheduledTime || null,
+  };
+}
+
+async function trackVideo(id) {
+  validId(id);
+  const video = (await fetchVideos([id]))[id];
+  if (!video) throw new Error('Video not found');
+  return mutate(async () => {
+    const { tracked = {} } = await chrome.storage.local.get('tracked');
+    if (!tracked[id]) {
+      tracked[id] = {
+        id,
+        title: video.title,
+        channelTitle: video.channelTitle,
+        thumb: video.thumb,
+        publishedAt: video.publishedAt,
+        addedAt: Date.now(),
+        snapshots: [
+          { t: video.fetchedAt, views: video.views, likes: video.likes, comments: video.comments },
+        ],
+      };
+      await chrome.storage.local.set({ tracked });
+    }
+    return true;
+  });
+}
+
+async function untrackVideo(id) {
+  validId(id);
+  return mutate(async () => {
+    const { tracked = {} } = await chrome.storage.local.get('tracked');
+    delete tracked[id];
+    await chrome.storage.local.set({ tracked });
+    return true;
+  });
+}
+
+async function refreshTracked({ force = false } = {}) {
+  const { tracked = {} } = await chrome.storage.local.get('tracked');
+  const ids = Object.keys(tracked);
+  if (!ids.length) return;
+  const fresh = await fetchVideos(ids, { force, maxAge: HOUR });
+  return mutate(async () => {
+    const { tracked: current = {} } = await chrome.storage.local.get('tracked');
+    for (const id of ids) {
+      const v = fresh[id];
+      if (!v || !current[id]) continue;
+      current[id].snapshots = OutlierMath.appendHistory(
+        current[id].snapshots,
+        { t: v.fetchedAt, views: v.views, likes: v.likes, comments: v.comments },
+        MAX_SNAPSHOTS
+      );
+    }
+    await chrome.storage.local.set({ tracked: current });
+  });
 }
 
 // ---------- CORS-Free Image Fetching ----------
@@ -419,7 +534,7 @@ async function fetchBestThumbnail(videoId, fallbackUrl) {
 
 async function getSettings() {
   const { settings } = await chrome.storage.sync.get('settings');
-  return {
+  const merged = {
     ...OstendoThemes.DEFAULT_SETTINGS,
     ...(settings || {}),
     shortcut: {
@@ -427,6 +542,13 @@ async function getSettings() {
       ...(settings?.shortcut || {}),
     },
   };
+  // Migrate v1 installs (where showFeedBadges defaulted to false) so feed outlier badges + hover card work immediately
+  if ((settings?.settingsVersion || 1) < OstendoThemes.DEFAULT_SETTINGS.settingsVersion) {
+    merged.showFeedBadges = true;
+    merged.settingsVersion = OstendoThemes.DEFAULT_SETTINGS.settingsVersion;
+    await chrome.storage.sync.set({ settings: merged });
+  }
+  return merged;
 }
 
 async function saveSettings(patch) {
@@ -434,6 +556,7 @@ async function saveSettings(patch) {
   const next = {
     ...current,
     ...(patch || {}),
+    settingsVersion: OstendoThemes.DEFAULT_SETTINGS.settingsVersion,
     shortcut: patch?.shortcut
       ? { ...current.shortcut, ...patch.shortcut }
       : current.shortcut,
@@ -450,6 +573,15 @@ async function pruneCache() {
     )
     .map(([k]) => k);
   if (stale.length) await chrome.storage.local.remove(stale);
+
+  const pinned = new Set(Object.keys(all.tracked || {}));
+  const passive = Object.keys(all)
+    .filter((k) => k.startsWith('h:') && !pinned.has(k.slice(2)))
+    .sort((a, b) => (all[b]?.at(-1)?.t || 0) - (all[a]?.at(-1)?.t || 0));
+  const expired = passive.filter(
+    (k, i) => i >= 1000 || Date.now() - (all[k]?.at(-1)?.t || 0) > 30 * 24 * HOUR
+  );
+  if (expired.length) await chrome.storage.local.remove(expired);
 }
 
 // ---------- Message Router ----------
@@ -470,6 +602,9 @@ const handlers = {
     return getScores(m.ids, progress);
   },
   cardOutlier: (m) => getCardOutlier(m.videoId),
+  history: (m) => getHistory(m.id),
+  track: (m) => trackVideo(m.id),
+  untrack: (m) => untrackVideo(m.id),
   fetchThumbnail: (m) => fetchBestThumbnail(m.videoId, m.fallbackUrl),
   fetchImage: (m) => fetchImageDataUrl(m.url),
   getSettings: () => getSettings(),
@@ -493,6 +628,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const allowedFromPage = [
     'scores',
     'cardOutlier',
+    'history',
+    'track',
+    'untrack',
     'fetchThumbnail',
     'fetchImage',
     'getSettings',
@@ -511,8 +649,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 });
 
 async function ensureAlarms() {
-  if (!(await chrome.alarms.get('pruneCache'))) {
-    await chrome.alarms.create('pruneCache', { periodInMinutes: 1440 });
+  for (const [name, periodInMinutes] of [
+    ['refreshTracked', 60],
+    ['pruneCache', 1440],
+  ]) {
+    if (!(await chrome.alarms.get(name))) {
+      await chrome.alarms.create(name, { periodInMinutes });
+    }
   }
 }
 
@@ -521,5 +664,8 @@ chrome.runtime.onStartup.addListener(ensureAlarms);
 ensureAlarms().catch((e) => console.warn(safeError(e)));
 
 chrome.alarms.onAlarm.addListener((a) => {
+  if (a.name === 'refreshTracked') {
+    refreshTracked({ force: false }).catch((e) => console.warn(safeError(e)));
+  }
   if (a.name === 'pruneCache') pruneCache().catch((e) => console.warn(safeError(e)));
 });

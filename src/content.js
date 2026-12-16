@@ -1076,6 +1076,7 @@
   }
 
   function enterCaptureMode() {
+    hideHoverCard();
     if (modalOpen) closeModal();
     if (captureActive) return;
     captureActive = true;
@@ -2189,6 +2190,26 @@
     }
   }
 
+  function videoAnchorCount(el) {
+    const ids = new Set();
+    for (const a of el.querySelectorAll(VIDEO_LINK)) {
+      const id = videoIdFromHref(a.getAttribute('href'));
+      if (id) ids.add(id);
+    }
+    return ids.size;
+  }
+
+  function findFeedCard(a) {
+    const known = a.closest(CARD_SEL);
+    if (known) return known;
+    let el = a.parentElement;
+    for (let i = 0; el && i < 8; i++, el = el.parentElement) {
+      if (videoAnchorCount(el) > 1) return null;
+      if (AGE_RE.test(el.textContent) || VIEWS_RE.test(el.textContent)) return el;
+    }
+    return null;
+  }
+
   function makeFeedBadge(r, cls, id) {
     const el = document.createElement('div');
     el.dataset.videoId = id;
@@ -2196,18 +2217,38 @@
     if (r === undefined) {
       el.className = `${cls} yto-loading`;
       el.textContent = 'Loading…';
+      el.dataset.loading = 'true';
+      el.setAttribute('role', 'status');
+      el.setAttribute('aria-busy', 'true');
+      el.setAttribute('aria-label', 'Loading outlier score');
       return el;
     }
+    el.tabIndex = 0;
     if (r?.score == null) {
       el.className = `${cls} yto-unavailable`;
       el.textContent = r?.format ? 'No baseline' : 'No score';
+      if (!r?.format) {
+        el.title = 'Video or channel data is unavailable.';
+      } else if (r.median === 0) {
+        el.title = 'The channel median is zero views, so a multiplier cannot be calculated.';
+      } else {
+        const format = r.format === 'short' ? 'Shorts' : 'long-form uploads';
+        el.title = `A comparison needs at least 3 ${format} from this channel that are at least 2 days old. Found ${r.sample || 0}.`;
+      }
+      el.setAttribute('aria-label', `${el.textContent}. ${el.title}`);
       return el;
     }
     el.className = `${cls} yto-${OutlierMath.tier(r.score)}`;
     el.textContent = OutlierMath.formatScore(r.score, r.cachedAt);
-    el.title = r.median
-      ? `${el.textContent} outlier (${OutlierMath.formatCompact(r.views)} views vs ${OutlierMath.formatCompact(r.median)} median)`
-      : `${el.textContent} outlier`;
+    if (r.cachedAt) {
+      el.dataset.cached = 'true';
+      el.title = `Cached score from ${new Date(r.cachedAt).toLocaleString()}. Refreshing…`;
+    } else {
+      el.title = r.median
+        ? `${el.textContent} outlier (${OutlierMath.formatCompact(r.views)} views vs ${OutlierMath.formatCompact(r.median)} median). Hover for details or capture.`
+        : `${el.textContent} outlier. Hover for details or capture.`;
+    }
+    el.setAttribute('aria-label', `${el.textContent} outlier. Hover or focus for video performance.`);
     return el;
   }
 
@@ -2295,7 +2336,7 @@
       if (!a.isConnected) continue;
       const id = videoIdFromHref(a.getAttribute('href'));
       if (!id) continue;
-      const card = a.closest(CARD_SEL);
+      const card = findFeedCard(a);
       const owner = card || a;
       if (!cards.has(owner)) cards.set(owner, { card });
       const item = cards.get(owner);
@@ -2395,6 +2436,439 @@
     }, 80);
   }
 
+  // ---------- Outlier Hover / Focus Performance Card (Before Capturing) ----------
+
+  let hoverHost = null;
+  let hoverRoot = null;
+  let hoverCardEl = null;
+  let hoverCurrent = null; // { element, id, data }
+  let hoverOpenTimer = null;
+  let hoverCloseTimer = null;
+  let hoverGen = 0;
+  const hoverHistoryCache = new Map();
+
+  function findHoverBadgeTarget(node) {
+    if (!(node instanceof Element)) return null;
+    const badge = node.closest('.yto-badge, .yto-chip, .yto-inline');
+    const id = badge?.dataset.loading ? null : badge?.dataset.videoId;
+    return ID_RE.test(id || '') ? { element: badge, id } : null;
+  }
+
+  function hideHoverCard() {
+    clearTimeout(hoverOpenTimer);
+    clearTimeout(hoverCloseTimer);
+    hoverGen++;
+    hoverCurrent = null;
+    if (hoverHost) hoverHost.style.display = 'none';
+  }
+
+  function deferHideHoverCard() {
+    clearTimeout(hoverCloseTimer);
+    hoverCloseTimer = setTimeout(hideHoverCard, 220);
+  }
+
+  function positionHoverCard() {
+    if (!hoverHost || !hoverCardEl || !hoverCurrent?.element?.isConnected) return hideHoverCard();
+    const r = hoverCurrent.element.getBoundingClientRect();
+    const box = hoverCardEl.getBoundingClientRect();
+    if (r.bottom < 0 || r.top > window.innerHeight) return hideHoverCard();
+    hoverHost.style.left = `${Math.max(12, Math.min(r.left, window.innerWidth - box.width - 12))}px`;
+    const below = r.bottom + 8;
+    const above = r.top - box.height - 8;
+    const top = below + box.height <= window.innerHeight ? below : above;
+    hoverHost.style.top = `${Math.max(12, Math.min(top, window.innerHeight - box.height - 12))}px`;
+  }
+
+  function renderHoverChartSvg(container, points) {
+    const geom = OutlierMath.historyGeometry(points, 316, 92);
+    if (geom.points.length < 2) {
+      container.hidden = true;
+      return;
+    }
+    const first = geom.points[0];
+    const last = geom.points[geom.points.length - 1];
+    const delta = last.views - first.views;
+    const fmtTime = (t) =>
+      new Date(t).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+    const dots =
+      geom.points.length <= 24
+        ? geom.points
+            .map(
+              (p) =>
+                `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="2.6" fill="#5b9bff" stroke="#151b26" stroke-width="1.2"/>`
+            )
+            .join('')
+        : '';
+
+    container.hidden = false;
+    container.innerHTML = `
+      <div class="chart-wrap">
+        <svg viewBox="0 0 316 92" preserveAspectRatio="none" role="img" aria-label="Observed views over time">
+          <defs>
+            <linearGradient id="oc-area-grad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#5b9bff" stop-opacity="0.35"/>
+              <stop offset="100%" stop-color="#5b9bff" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <path d="${geom.areaPath}" fill="url(#oc-area-grad)"/>
+          <path d="${geom.path}" fill="none" stroke="#5b9bff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          ${dots}
+        </svg>
+        <div class="chart-caption">
+          ${geom.points.length} samples · ${fmtTime(first.t)} – ${fmtTime(last.t)} · ${delta >= 0 ? '+' : ''}${OutlierMath.formatCompact(delta)} views
+        </div>
+      </div>
+    `;
+  }
+
+  function ensureHoverCard() {
+    if (hoverHost) return;
+    hoverHost = document.createElement('div');
+    hoverHost.id = 'oc-hover-host';
+    hoverHost.style.cssText = 'position:fixed;z-index:2147483645;display:none;';
+    hoverRoot = hoverHost.attachShadow({ mode: 'open' });
+    hoverRoot.innerHTML = `
+      <style>
+        :host { all: initial; color-scheme: dark; }
+        * { box-sizing: border-box; }
+        article {
+          width: min(368px, calc(100vw - 24px));
+          font: 13px/1.45 Roboto, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+          color: #e9edf5;
+          background: #14171f;
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          border-radius: 14px;
+          padding: 15px;
+          box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+        }
+        [hidden] { display: none !important; }
+        .eyebrow {
+          font-size: 10px;
+          font-weight: 700;
+          letter-spacing: 0.9px;
+          color: #9ca3af;
+          text-transform: uppercase;
+          margin-bottom: 6px;
+        }
+        h2 {
+          font-size: 14px;
+          font-weight: 600;
+          line-height: 1.35;
+          margin: 0 22px 6px 0;
+          color: #ffffff;
+        }
+        #close {
+          float: right;
+          border: 0;
+          background: none;
+          color: #9ca3af;
+          cursor: pointer;
+          font-size: 18px;
+          line-height: 1;
+          padding: 0 2px;
+        }
+        #close:hover { color: #ffffff; }
+        .summary {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 8px;
+          margin: 10px 0;
+        }
+        .metric {
+          padding: 9px 10px;
+          background: rgba(255, 255, 255, 0.05);
+          border: 1px solid rgba(255, 255, 255, 0.06);
+          border-radius: 9px;
+        }
+        .metric strong {
+          display: block;
+          font-size: 17px;
+          font-weight: 700;
+          line-height: 1.2;
+        }
+        .metric span {
+          font-size: 10.5px;
+          color: #9ca3af;
+        }
+        p {
+          margin: 7px 0;
+          color: #aeb8c9;
+          font-size: 11.5px;
+          line-height: 1.45;
+        }
+        #collection {
+          padding: 8px 10px;
+          background: rgba(255, 255, 255, 0.04);
+          border-radius: 8px;
+          color: #cbd5e1;
+        }
+        .chart-wrap {
+          margin: 10px 0 4px;
+          padding: 8px 8px 6px;
+          background: rgba(0, 0, 0, 0.25);
+          border-radius: 9px;
+          border: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .chart-wrap svg {
+          width: 100%;
+          height: 92px;
+          display: block;
+        }
+        .chart-caption {
+          margin-top: 4px;
+          font-size: 10px;
+          color: #94a3b8;
+        }
+        #freshness { font-size: 10.5px; color: #7e8a9c; }
+        .actions {
+          display: flex;
+          gap: 8px;
+          margin-top: 12px;
+        }
+        .btn {
+          flex: 1;
+          cursor: pointer;
+          border: 1px solid rgba(255, 255, 255, 0.14);
+          border-radius: 9px;
+          padding: 8px 11px;
+          font: 600 12px/1 inherit;
+          background: rgba(255, 255, 255, 0.07);
+          color: #f4f4f5;
+          transition: background 0.14s ease;
+        }
+        .btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.15); }
+        .btn-primary {
+          background: #ffffff;
+          color: #141414;
+          border-color: #ffffff;
+        }
+        .btn-primary:hover:not(:disabled) { background: #e4e4e7; }
+        .btn:disabled { opacity: 0.55; cursor: default; }
+        #status { font-size: 11px; color: #9ca3af; min-height: 0; }
+      </style>
+      <article role="dialog" aria-label="Video outlier performance">
+        <button id="close" aria-label="Close performance card">×</button>
+        <div class="eyebrow">Outlier Collector · Video Performance</div>
+        <h2 id="title"></h2>
+        <div id="summary" class="summary" hidden>
+          <div class="metric"><strong id="views"></strong><span>Current views</span></div>
+          <div class="metric"><strong id="age"></strong><span>Video age</span></div>
+          <div class="metric"><strong id="score"></strong><span>Own-format outlier</span></div>
+          <div class="metric"><strong id="engagement"></strong><span>Public engagement</span></div>
+        </div>
+        <p id="comparison"></p>
+        <p id="collection"></p>
+        <div id="chart" hidden></div>
+        <p id="freshness"></p>
+        <div class="actions">
+          <button id="capture" class="btn btn-primary" type="button">Capture Card</button>
+          <button id="track" class="btn" type="button">Track hourly</button>
+        </div>
+        <p id="status" role="status"></p>
+      </article>
+    `;
+    hoverCardEl = hoverRoot.querySelector('article');
+    hoverRoot.getElementById('close').addEventListener('click', hideHoverCard);
+
+    hoverRoot.getElementById('capture').addEventListener('click', () => {
+      const target = hoverCurrent;
+      if (!target) return;
+      const domCard = target.element.closest(CARD_SEL);
+      const isWatchChip = target.element.classList.contains('yto-chip');
+      let extracted;
+      if (isWatchChip) {
+        extracted = extractWatchPageVideo();
+      } else if (domCard) {
+        extracted = extractVideoCard(domCard);
+      } else {
+        const v = target.data?.video;
+        extracted = {
+          videoId: target.id,
+          title: v?.title || 'Untitled Video',
+          channelName: v?.channelTitle || '',
+          verified: false,
+          thumbnailUrl: v?.thumb || `https://i.ytimg.com/vi/${target.id}/maxresdefault.jpg`,
+          durationText: v?.durationText || '',
+          viewsText: v?.views != null ? `${OutlierMath.formatCompact(v.views)} views` : '',
+          ageText: v?.publishedAt ? OutlierMath.formatRelativeAge(v.publishedAt) : '',
+        };
+      }
+      hideHoverCard();
+      openTileEditor(extracted);
+    });
+
+    hoverRoot.getElementById('track').addEventListener('click', async () => {
+      const id = hoverCurrent?.id;
+      const ticket = hoverGen;
+      const btn = hoverRoot.getElementById('track');
+      if (!id) return;
+      btn.disabled = true;
+      const res = await bg({ type: 'track', id });
+      if (ticket !== hoverGen) return;
+      if (!res?.ok) {
+        btn.disabled = false;
+        hoverRoot.getElementById('status').textContent = res?.error || 'Could not enable tracking.';
+        return;
+      }
+      hoverHistoryCache.delete(id);
+      btn.textContent = 'Tracking hourly';
+      hoverRoot.getElementById('collection').textContent =
+        'Tracking hourly · new observations are recorded while Chrome is running.';
+      hoverRoot.getElementById('status').textContent = 'Hourly view tracking enabled.';
+    });
+
+    hoverHost.addEventListener('pointerenter', () => clearTimeout(hoverCloseTimer));
+    hoverHost.addEventListener('pointerleave', deferHideHoverCard);
+    hoverRoot.addEventListener('focusin', () => clearTimeout(hoverCloseTimer));
+    hoverRoot.addEventListener('focusout', () =>
+      setTimeout(() => {
+        if (!hoverRoot.activeElement) deferHideHoverCard();
+      }, 0)
+    );
+    document.body.append(hoverHost);
+  }
+
+  function renderHoverPerformance(d) {
+    const video = d.video;
+    const now = Date.now();
+    const ageMs = now - Date.parse(video.publishedAt);
+    const age = Number.isFinite(ageMs)
+      ? ageMs < 0
+        ? 'Scheduled'
+        : ageMs < 3600000
+        ? `${Math.floor(ageMs / 60000)} min`
+        : ageMs < 86400000
+        ? `${Math.floor(ageMs / 3600000)} hr`
+        : `${Math.floor(ageMs / 86400000)} days`
+      : '—';
+    const engagement =
+      video.views > 0 && Number.isFinite(video.likes) && Number.isFinite(video.comments)
+        ? ((video.likes + video.comments) / video.views) * 100
+        : null;
+
+    hoverRoot.getElementById('title').textContent = video.title || 'Untitled Video';
+    hoverRoot.getElementById('views').textContent = OutlierMath.formatCompact(video.views) || '—';
+    hoverRoot.getElementById('age').textContent = age;
+
+    const scoreEl = hoverRoot.getElementById('score');
+    scoreEl.textContent = d.score == null ? '—' : `${d.score >= 10 ? Math.round(d.score) : d.score.toFixed(1)}×`;
+    scoreEl.style.color = d.score != null ? OutlierMath.tierStyle(d.score).bg : '#e9edf5';
+
+    hoverRoot.getElementById('engagement').textContent =
+      engagement == null ? '—' : `${engagement.toFixed(2)}%`;
+    hoverRoot.getElementById('summary').hidden = false;
+
+    const format = d.format === 'short' ? 'Shorts' : 'long-form videos';
+    hoverRoot.getElementById('comparison').textContent = d.baselineUnavailable
+      ? 'Channel comparison is temporarily unavailable.'
+      : d.median == null
+      ? `No baseline: fewer than 3 mature ${format} in this channel’s sample.`
+      : `Compared with ${OutlierMath.formatCompact(d.median)} median views from this channel’s latest ${d.sample} ${format} at least 2 days old.`;
+
+    const points = OutlierMath.normalizeHistory(d.snapshots);
+    const hasHistory = points.length > 1 && points[points.length - 1].t - points[0].t >= 60000;
+    const chartEl = hoverRoot.getElementById('chart');
+    if (hasHistory) renderHoverChartSvg(chartEl, points);
+    else chartEl.hidden = true;
+
+    const next =
+      Number.isFinite(d.nextCheckAt) && d.nextCheckAt > now
+        ? `next check in ~${Math.ceil((d.nextCheckAt - now) / 60000)} min`
+        : 'hourly checks';
+    hoverRoot.getElementById('collection').textContent = d.tracked
+      ? `${hasHistory ? 'Tracking hourly' : 'Collecting history'} · ${next} while Chrome is running.`
+      : 'Not tracking yet. Click Track hourly to collect view growth over time.';
+    hoverRoot.getElementById('freshness').textContent = Number.isFinite(video.fetchedAt)
+      ? `Observed ${new Date(video.fetchedAt).toLocaleString()}`
+      : '';
+
+    const trackBtn = hoverRoot.getElementById('track');
+    trackBtn.disabled = !!d.tracked;
+    trackBtn.textContent = d.tracked ? 'Tracking hourly' : 'Track hourly';
+  }
+
+  async function showHoverCard(target) {
+    if (captureActive || modalOpen) return;
+    clearTimeout(hoverCloseTimer);
+    ensureHoverCard();
+    hoverCurrent = { ...target, data: null };
+    const ticket = ++hoverGen;
+    hoverHost.style.display = 'block';
+    hoverRoot.getElementById('title').textContent = 'Loading video performance…';
+    hoverRoot.getElementById('summary').hidden = true;
+    hoverRoot.getElementById('chart').hidden = true;
+    for (const id of ['comparison', 'collection', 'freshness', 'status']) {
+      hoverRoot.getElementById(id).textContent = '';
+    }
+    hoverRoot.getElementById('track').disabled = true;
+    positionHoverCard();
+
+    try {
+      let d = hoverHistoryCache.get(target.id);
+      if (!d || Date.now() - d.cachedAt > 60000) {
+        const res = await bg({ type: 'history', id: target.id });
+        if (!res?.ok) throw new Error(res?.error || 'Unable to load video performance');
+        d = { ...res.data, cachedAt: Date.now() };
+        hoverHistoryCache.set(target.id, d);
+        if (hoverHistoryCache.size > 100) {
+          hoverHistoryCache.delete(hoverHistoryCache.keys().next().value);
+        }
+      }
+      if (ticket !== hoverGen || !target.element.isConnected || captureActive || modalOpen) return;
+      const live = findHoverBadgeTarget(target.element);
+      if (live?.id !== target.id) return hideHoverCard();
+      hoverCurrent.data = d;
+      renderHoverPerformance(d);
+      positionHoverCard();
+    } catch (e) {
+      if (ticket === hoverGen) {
+        hoverRoot.getElementById('title').textContent = 'Video performance unavailable';
+        hoverRoot.getElementById('status').textContent =
+          e.message === 'NO_KEY' ? 'Add your YouTube API key in extension settings.' : e.message;
+        positionHoverCard();
+      }
+    }
+  }
+
+  function requestHoverCard(target) {
+    if (captureActive || modalOpen || !settings.showFeedBadges) return;
+    clearTimeout(hoverCloseTimer);
+    clearTimeout(hoverOpenTimer);
+    if (hoverCurrent?.id === target.id) return;
+    if (hoverCurrent) hideHoverCard();
+    hoverOpenTimer = setTimeout(() => showHoverCard(target), 320);
+  }
+
+  document.addEventListener('pointerover', (e) => {
+    const t = findHoverBadgeTarget(e.target);
+    if (t) requestHoverCard(t);
+  });
+  document.addEventListener('pointerout', (e) => {
+    const from = findHoverBadgeTarget(e.target);
+    const to = findHoverBadgeTarget(e.relatedTarget);
+    if (from && from.id !== to?.id) {
+      clearTimeout(hoverOpenTimer);
+      deferHideHoverCard();
+    }
+  });
+  document.addEventListener('focusin', (e) => {
+    const t = findHoverBadgeTarget(e.target);
+    if (t) requestHoverCard(t);
+  });
+  document.addEventListener('focusout', (e) => {
+    if (findHoverBadgeTarget(e.target)) deferHideHoverCard();
+  });
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (hoverCurrent) positionHoverCard();
+    },
+    true
+  );
+  window.addEventListener('resize', () => {
+    if (hoverCurrent) positionHoverCard();
+  });
+
   // ---------- Keyboard Shortcuts & Runtime Events ----------
 
   function isEditableTarget(el) {
@@ -2424,6 +2898,8 @@
         } else if (captureActive) {
           e.preventDefault();
           exitCaptureMode();
+        } else if (hoverCurrent) {
+          hideHoverCard();
         }
         return;
       }
@@ -2461,6 +2937,7 @@
       return;
     }
     if (message?.type === 'captureWatchTile') {
+      hideHoverCard();
       exitCaptureMode();
       if (location.pathname === '/watch' && videoIdFromHref(location.href)) {
         openTileEditor(extractWatchPageVideo());
@@ -2472,6 +2949,7 @@
       return;
     }
     if (message?.type === 'captureWatchFrame') {
+      hideHoverCard();
       exitCaptureMode();
       const frame = captureVideoFrame();
       if (frame) {
@@ -2483,11 +2961,15 @@
     }
   });
 
-  chrome.storage.onChanged.addListener((changes) => {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && (changes.tracked || Object.keys(changes).some((k) => k.startsWith('h:')))) {
+      hoverHistoryCache.clear();
+    }
     if (changes.settings?.newValue) {
       settings = normalizeSettings(changes.settings.newValue);
       updateMastheadTooltip();
       syncFeedBadgesState();
+      if (!settings.showFeedBadges) hideHoverCard();
       if (captureActive) {
         applyPreviewThemeVars();
         refreshCaptureOutlierBadges();
@@ -2495,6 +2977,7 @@
     }
     if (changes.apiKey) {
       scoreCache.clear();
+      hoverHistoryCache.clear();
       feedDisabled = false;
       captureNoKey = false;
       if (settings.showFeedBadges) {
@@ -2510,10 +2993,12 @@
     subtree: true,
   });
   window.addEventListener('yt-navigate-finish', () => {
+    hideHoverCard();
     if (captureActive) exitCaptureMode();
     scheduleScan();
   });
 
   loadSettings();
   ensureMastheadButton();
+  scheduleScan();
 })();
