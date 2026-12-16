@@ -9,12 +9,22 @@
   const CARD_SEL =
     'yt-lockup-view-model, ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ' +
     'ytd-grid-video-renderer, ytd-playlist-video-renderer, ytd-reel-item-renderer, ytm-shorts-lockup-view-model';
+  const PREVIEW_EXCLUDE_SEL =
+    'ytd-video-preview, ytd-video-preview-loader, #video-preview, #video-preview-container, ' +
+    'ytd-moving-thumbnail-renderer, #mouseover-overlay, #inline-preview-player, ' +
+    '.html5-video-player, ytd-miniplayer, ytd-player';
   const COMMENT_SEL = 'ytd-comment-thread-renderer';
   const PLAYER_SEL = '#movie_player, ytd-player #container';
   const VIDEO_LINK = 'a[href*="/watch?"], a[href*="/shorts/"]';
-  const TITLE_LINK = '#video-title, #video-title-link, h3 a, a:has(> h3)';
-  const AGE_RE = /\b(ago|streamed|premiered|scheduled|just now)\b/i;
-  const VIEWS_RE = /\b(views?|watching)\b|▷/i;
+  const TITLE_LINK =
+    '#video-title, #video-title-link, .ytLockupMetadataViewModelTitle, h3 a, a:has(> h3)';
+  const AGE_RE =
+    /\b(ago|streamed|premiered|scheduled|just now|il y a|diffus[ée]|en attente|hace|vor|h[aá]|fa)\b/i;
+  const VIEWS_RE =
+    /\b(views?|watching|vues?|spectateurs?|en direct|vistas?|visualiza[cç][õo]es|aufrufe|visualizzazioni)\b|▷/i;
+  const META_ROW_SEL =
+    '.ytContentMetadataViewModelMetadataText, .yt-content-metadata-view-model-wiz__metadata-text, ' +
+    '#metadata-line .inline-metadata-item, #metadata-line span';
 
   let settings = { ...OstendoThemes.DEFAULT_SETTINGS };
   let captureActive = false;
@@ -126,6 +136,7 @@
       root.querySelector(
         '.badge-style-type-verified, .badge-style-type-verified-artist, ' +
           'ytd-badge-supported-renderer [aria-label*="Verified" i], ' +
+          'ytd-badge-supported-renderer [aria-label*="Valid" i], ' +
           '[aria-label*="Verified" i] svg, span[aria-label*="Verified" i]'
       )
     );
@@ -156,6 +167,7 @@
     const titleEl =
       card.querySelector('#video-title') ||
       card.querySelector('#video-title-link') ||
+      card.querySelector('.ytLockupMetadataViewModelTitle') ||
       card.querySelector('.yt-lockup-metadata-view-model-wiz__title') ||
       card.querySelector('h3 a') ||
       card.querySelector('h3');
@@ -169,7 +181,13 @@
       cleanText(card.querySelector('ytd-channel-name #text')) ||
       cleanText(card.querySelector('ytd-channel-name a')) ||
       cleanText(card.querySelector('#channel-name #text')) ||
+      cleanText(card.querySelector('.ytContentMetadataViewModelMetadataRow a')) ||
       cleanText(card.querySelector('.yt-content-metadata-view-model-wiz__metadata-row a')) ||
+      cleanText(
+        card.querySelector(
+          '.ytContentMetadataViewModelMetadataRow:first-child .ytContentMetadataViewModelMetadataText'
+        )
+      ) ||
       cleanText(
         card.querySelector('.yt-content-metadata-view-model-wiz__metadata-row:first-child')
       );
@@ -183,20 +201,23 @@
 
     const durationText =
       cleanText(card.querySelector('ytd-thumbnail-overlay-time-status-renderer #text')) ||
+      cleanText(card.querySelector('.ytBadgeShapeText')) ||
       cleanText(card.querySelector('badge-shape .badge-shape-wiz__text')) ||
       cleanText(card.querySelector('.yt-badge-shape__text')) ||
       cleanText(card.querySelector('.badge-style-type-simple'));
 
     let viewsText = '';
     let ageText = '';
-    const metaNodes = card.querySelectorAll(
-      '#metadata-line span, .yt-content-metadata-view-model-wiz__metadata-text, .inline-metadata-item'
+    const metaNodes = [...card.querySelectorAll(META_ROW_SEL)].filter(
+      (node) => !node.closest('[class^="yto-"], #video-title, h3')
     );
     for (const node of metaNodes) {
       const t = cleanText(node);
+      const label = node.getAttribute('aria-label') || '';
+      const probe = `${t} ${label}`;
       if (!t || t.length > 48) continue;
-      if (!viewsText && VIEWS_RE.test(t)) viewsText = t;
-      else if (!ageText && AGE_RE.test(t)) ageText = t;
+      if (!viewsText && VIEWS_RE.test(probe)) viewsText = t;
+      else if (!ageText && AGE_RE.test(probe)) ageText = t;
     }
 
     if (!viewsText || !ageText) {
@@ -205,9 +226,11 @@
         const p = n.parentElement;
         if (!p || p.closest('#video-title, h3, [class^="yto-"]')) continue;
         const t = n.textContent.trim();
+        const label = p.getAttribute('aria-label') || '';
+        const probe = `${t} ${label}`;
         if (!t || t.length > 44) continue;
-        if (!viewsText && VIEWS_RE.test(t)) viewsText = t;
-        else if (!ageText && AGE_RE.test(t)) ageText = t;
+        if (!viewsText && VIEWS_RE.test(probe)) viewsText = t;
+        else if (!ageText && AGE_RE.test(probe)) ageText = t;
       }
     }
 
@@ -2252,7 +2275,28 @@
     return el;
   }
 
+  // Language-independent metadata target lookup (supports 2026 camelCase YouTube DOM,
+  // legacy #metadata-line, and multilingual text/aria-label fallback).
   function findFeedMetaTarget(card, a) {
+    if (!card) return null;
+    // 1. Exact 2026 YouTube lockup last metadata part (e.g. "1d ago" / "il y a 1 j")
+    const lastPart = card.querySelector('.ytContentMetadataViewModelMetadataTextLastPart');
+    if (lastPart && !a.contains(lastPart) && !lastPart.closest('[class^="yto-"]')) {
+      return lastPart;
+    }
+
+    // 2. Last non-empty metadata text item in structural metadata rows
+    const metaItems = [...card.querySelectorAll(META_ROW_SEL)].filter(
+      (el) =>
+        !a.contains(el) &&
+        !el.closest('[class^="yto-"], #video-title, h3') &&
+        cleanText(el).length > 0
+    );
+    if (metaItems.length) {
+      return metaItems[metaItems.length - 1];
+    }
+
+    // 3. Multilingual text + aria-label fallback
     const walker = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
     let age = null;
     let views = null;
@@ -2260,14 +2304,29 @@
       const p = n.parentElement;
       if (!p || a.contains(p) || p.closest('[class^="yto-"], #video-title, h3')) continue;
       const t = n.textContent.trim();
-      if (!t || t.length > 40) continue;
-      if (AGE_RE.test(t)) age = p;
-      else if (VIEWS_RE.test(t)) views = p;
+      const label = p.getAttribute('aria-label') || '';
+      const probe = `${t} ${label}`;
+      if (!t || t.length > 44) continue;
+      if (AGE_RE.test(probe)) age = p;
+      else if (VIEWS_RE.test(probe)) views = p;
     }
     return age || views;
   }
 
+  function findFeedTitleTarget(card, a) {
+    if (a.matches(TITLE_LINK)) return a;
+    if (!card) return null;
+    return (
+      card.querySelector('#video-title') ||
+      card.querySelector('#video-title-link') ||
+      card.querySelector('.ytLockupMetadataViewModelTitle') ||
+      card.querySelector('h3 a') ||
+      card.querySelector('h3')
+    );
+  }
+
   function applyFeedBadge(a, id, card) {
+    if (a.closest(PREVIEW_EXCLUDE_SEL)) return;
     const r = scoreCache.get(id);
     const existing = card
       ? card.querySelectorAll('.yto-inline, .yto-badge')
@@ -2291,11 +2350,13 @@
     if (target) {
       a.querySelectorAll(':scope > .yto-badge').forEach((b) => b.remove());
       target.insertAdjacentElement('afterend', makeFeedBadge(r, 'yto-inline', id));
-    } else if (!a.querySelector(':scope > .yto-badge')) {
-      const badge = makeFeedBadge(r, 'yto-badge', id);
-      if (a.matches(TITLE_LINK)) badge.classList.add('yto-at-title');
-      else if (getComputedStyle(a).position === 'static') a.style.position = 'relative';
-      a.appendChild(badge);
+      return;
+    }
+    // Never mutate a thumbnail anchor's CSS position or inject children into it —
+    // doing so breaks YouTube's inline hover video preview and thumbnail click navigation.
+    const titleTarget = findFeedTitleTarget(card, a);
+    if (titleTarget) {
+      titleTarget.insertAdjacentElement('afterend', makeFeedBadge(r, 'yto-inline', id));
     }
   }
 
@@ -2333,13 +2394,13 @@
     }
 
     for (const a of nearby) {
-      if (!a.isConnected) continue;
+      if (!a.isConnected || a.closest(PREVIEW_EXCLUDE_SEL)) continue;
       const id = videoIdFromHref(a.getAttribute('href'));
       if (!id) continue;
       const card = findFeedCard(a);
-      const owner = card || a;
-      if (!cards.has(owner)) cards.set(owner, { card });
-      const item = cards.get(owner);
+      if (!card) continue;
+      if (!cards.has(card)) cards.set(card, { card });
+      const item = cards.get(card);
       if (a.matches(TITLE_LINK)) item.title = { a, id };
       else item.thumbnail = { a, id };
       if (visible.has(a)) item.visible = true;
@@ -2347,7 +2408,7 @@
 
     for (const { card, title, thumbnail, visible: onScreen } of cards.values()) {
       const video = title || thumbnail;
-      const anchor = thumbnail?.id === video.id ? thumbnail.a : video.a;
+      const anchor = title?.id === video.id ? title.a : video.a;
       if (needsScore(video.id)) (onScreen ? first : prefetch).add(video.id);
       applyFeedBadge(anchor, video.id, card);
     }
@@ -2406,8 +2467,9 @@
     const anchors = new Set(
       [...document.querySelectorAll(VIDEO_LINK)].filter(
         (a) =>
-          a.querySelector('img, yt-image, yt-thumbnail-view-model') ||
-          (a.matches(TITLE_LINK) && a.closest(CARD_SEL))
+          !a.closest(PREVIEW_EXCLUDE_SEL) &&
+          (a.querySelector('img, yt-image, yt-thumbnail-view-model') ||
+            (a.matches(TITLE_LINK) && a.closest(CARD_SEL)))
       )
     );
     for (const a of observed) {
@@ -2988,7 +3050,22 @@
     }
   });
 
-  new MutationObserver(scheduleScan).observe(document.documentElement, {
+  new MutationObserver((mutations) => {
+    const relevant = mutations.some((m) => {
+      const t = m.target instanceof Element ? m.target : m.target?.parentElement;
+      if (!t) return false;
+      if (t.closest(PREVIEW_EXCLUDE_SEL)) return false;
+      if (
+        t.closest(
+          '[class^="yto-"], #oc-hover-host, #oc-modal-host, #oc-preview-layer-host, #oc-capture-bar-host'
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (relevant) scheduleScan();
+  }).observe(document.documentElement, {
     childList: true,
     subtree: true,
   });
