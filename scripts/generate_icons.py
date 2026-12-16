@@ -1,119 +1,120 @@
 #!/usr/bin/env python3
-"""Generate crisp supersampled PNG icons for Outlier Collector (Ostendo + Outlier Tracker)."""
+"""Render icons/icon.svg into crisp supersampled PNG extension icons (16, 32, 48, 128px)."""
 
-import math
+import base64
 import os
-from PIL import Image, ImageDraw
+import shutil
+import subprocess
+import sys
+import tempfile
+from PIL import Image
 
 SIZES = [16, 32, 48, 128]
-OUT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "icons")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ICONS_DIR = os.path.join(ROOT, "icons")
+SVG_PATH = os.path.join(ICONS_DIR, "icon.svg")
+RENDER_SIZE = 1024
 
 
-def draw_icon(size: int) -> Image.Image:
-    scale = 4
-    s = size * scale
-    img = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
+def render_svg_to_png(svg_path: str, out_png: str, size: int) -> None:
+    """Render SVG with transparent background using best available vector renderer."""
+    # 1. Try rsvg-convert
+    if shutil.which("rsvg-convert"):
+        subprocess.run(
+            ["rsvg-convert", "-w", str(size), "-h", str(size), "-o", out_png, svg_path],
+            check=True,
+        )
+        return
 
-    # Rounded square gradient background (deep obsidian to slate indigo)
-    radius = int(s * 0.24)
-    bg = Image.new("RGBA", (s, s), (0, 0, 0, 0))
-    bg_px = bg.load()
-    for y in range(s):
-        t = y / max(s - 1, 1)
-        r = int(18 + (32 - 18) * t)
-        g = int(20 + (24 - 20) * t)
-        b = int(34 + (54 - 34) * t)
-        for x in range(s):
-            tx = x / max(s - 1, 1)
-            rr = min(255, int(r + 14 * tx))
-            gg = min(255, int(g + 8 * tx))
-            bb = min(255, int(b + 20 * tx))
-            bg_px[x, y] = (rr, gg, bb, 255)
+    # 2. Try cairosvg
+    try:
+        import cairosvg  # type: ignore
 
-    mask = Image.new("L", (s, s), 0)
-    mask_draw = ImageDraw.Draw(mask)
-    mask_draw.rounded_rectangle([0, 0, s - 1, s - 1], radius=radius, fill=255)
-    img.paste(bg, (0, 0), mask)
+        cairosvg.svg2png(url=svg_path, write_to=out_png, output_width=size, output_height=size)
+        return
+    except ImportError:
+        pass
 
-    # Subtle outer rim highlight
-    stroke_w = max(scale, int(s * 0.025))
-    draw.rounded_rectangle(
-        [stroke_w // 2, stroke_w // 2, s - 1 - stroke_w // 2, s - 1 - stroke_w // 2],
-        radius=radius,
-        outline=(255, 255, 255, 38),
-        width=stroke_w,
+    # 3. Try Playwright Chromium (preserves full SVG spec + transparent PNG background)
+    try:
+        from playwright.sync_api import sync_playwright  # type: ignore
+
+        with open(svg_path, "rb") as f:
+            svg_b64 = base64.b64encode(f.read()).decode("ascii")
+        html = (
+            "<!doctype html><html><body style='margin:0;padding:0;background:transparent;"
+            f"width:{size}px;height:{size}px;overflow:hidden;'>"
+            f"<img src='data:image/svg+xml;base64,{svg_b64}' "
+            f"style='width:{size}px;height:{size}px;display:block;'/>"
+            "</body></html>"
+        )
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={"width": size, "height": size}, device_scale_factor=1)
+            page.set_content(html, wait_until="load")
+            page.screenshot(path=out_png, omit_background=True)
+            browser.close()
+        return
+    except Exception:
+        pass
+
+    # 4. Fallback: headless Chrome screenshot
+    chrome = shutil.which("google-chrome") or shutil.which("chromium") or shutil.which("chromium-browser")
+    if chrome:
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(svg_path, "rb") as f:
+                svg_b64 = base64.b64encode(f.read()).decode("ascii")
+            html_path = os.path.join(tmp, "render.html")
+            with open(html_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "<!doctype html><html><body style='margin:0;padding:0;background:transparent;"
+                    f"width:{size}px;height:{size}px;overflow:hidden;'>"
+                    f"<img src='data:image/svg+xml;base64,{svg_b64}' "
+                    f"style='width:{size}px;height:{size}px;display:block;'/>"
+                    "</body></html>"
+                )
+            subprocess.run(
+                [
+                    chrome,
+                    "--headless=new",
+                    "--disable-gpu",
+                    "--no-sandbox",
+                    "--default-background-color=00000000",
+                    f"--window-size={size},{size}",
+                    f"--screenshot={out_png}",
+                    f"file://{html_path}",
+                ],
+                check=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+
+    raise RuntimeError(
+        "No SVG renderer found. Install rsvg-convert, cairosvg, playwright, or google-chrome."
     )
-
-    cx, cy = s / 2.0, s / 2.0
-
-    # Eye outline (almond shape via smooth polygon)
-    eye_rx = s * 0.35
-    eye_ry = s * 0.21
-    pts = []
-    steps = 96
-    for i in range(steps):
-        theta = 2 * math.pi * i / steps
-        # Pinch horizontal ends for an almond/eye silhouette
-        x = cx + eye_rx * math.cos(theta)
-        y = cy + eye_ry * (math.sin(theta) ** 3 * 0.35 + math.sin(theta) * 0.65)
-        pts.append((x, y))
-
-    # Filled soft glow inside eye
-    draw.polygon(pts, fill=(255, 255, 255, 22))
-    # Crisp white eye border
-    line_w = max(scale, int(s * 0.055))
-    for i in range(len(pts)):
-        p1 = pts[i]
-        p2 = pts[(i + 1) % len(pts)]
-        draw.line([p1, p2], fill=(248, 250, 252, 245), width=line_w, joint="curve")
-
-    # Iris ring (emerald outlier accent #1e9e5a -> bright emerald #22c55e)
-    iris_r = s * 0.145
-    draw.ellipse(
-        [cx - iris_r, cy - iris_r, cx + iris_r, cy + iris_r],
-        fill=(30, 158, 90, 255),
-        outline=(110, 231, 183, 255),
-        width=max(scale // 2, int(s * 0.022)),
-    )
-
-    # Pupil
-    pupil_r = s * 0.062
-    draw.ellipse(
-        [cx - pupil_r, cy - pupil_r, cx + pupil_r, cy + pupil_r],
-        fill=(15, 23, 42, 255),
-    )
-
-    # Specular glint
-    glint_r = s * 0.028
-    gx = cx - iris_r * 0.38
-    gy = cy - iris_r * 0.38
-    draw.ellipse(
-        [gx - glint_r, gy - glint_r, gx + glint_r, gy + glint_r],
-        fill=(255, 255, 255, 235),
-    )
-
-    # Top-right outlier badge dot (crimson #d62d4a for 10x vibe)
-    dot_r = s * 0.11
-    dx = s * 0.78
-    dy = s * 0.22
-    draw.ellipse(
-        [dx - dot_r, dy - dot_r, dx + dot_r, dy + dot_r],
-        fill=(214, 45, 74, 255),
-        outline=(18, 20, 34, 255),
-        width=max(scale // 2, int(s * 0.03)),
-    )
-
-    return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def main() -> None:
-    os.makedirs(OUT_DIR, exist_ok=True)
-    for size in SIZES:
-        path = os.path.join(OUT_DIR, f"icon-{size}.png")
-        draw_icon(size).save(path, "PNG")
-        print(f"Wrote {path}")
+    if not os.path.exists(SVG_PATH):
+        raise FileNotFoundError(f"Missing source SVG: {SVG_PATH}")
+
+    os.makedirs(ICONS_DIR, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        master_png = os.path.join(tmp, "master.png")
+        render_svg_to_png(SVG_PATH, master_png, RENDER_SIZE)
+        master = Image.open(master_png).convert("RGBA")
+
+        for size in SIZES:
+            out_path = os.path.join(ICONS_DIR, f"icon-{size}.png")
+            resized = master.resize((size, size), Image.Resampling.LANCZOS)
+            resized.save(out_path, "PNG", optimize=True)
+            print(f"Wrote {out_path} ({resized.size[0]}x{resized.size[1]}, mode={resized.mode})")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
